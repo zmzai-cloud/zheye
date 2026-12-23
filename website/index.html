@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>折页 · 本地优先的 Markdown 笔记</title>
+<meta name="description" content="用折页写作、连接笔记，让 AI 从你的资料里找答案。开源，支持 macOS 与 Windows。">
+<link rel="icon" href="zheye.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><a class="brand" href="./"><img width="40" height="40" src="zheye.svg" alt="">折页</a>
+<nav><a href="#tour">功能</a><a href="https://github.com/zmzai-cloud/zheye">GitHub ↗</a><a href="#download">下载 ↓</a></nav></header>
+<main>
+<section class="hero">
+<h1>把日子，写成书<span>。</span></h1>
+<p>折页是一款开源的 Markdown 笔记应用。<br>离线写作，笔记就放在自己的文件夹里。</p>
+<div class="actions"><a class="primary" href="#download">免费下载　↓</a>
+<button id="play"><b>▶</b> 观看短片　<small>00:24</small></button></div>
+</section>
+<section id="tour">
+<h2>从一篇西湖游记开始</h2>
+<div class="tabs">
+<button aria-pressed="true" data-img="journal">写游记</button>
+<button aria-pressed="false" data-img="check">列清单</button>
+<button aria-pressed="false" data-img="ask">问 AI</button>
+</div>
+<p id="caption" aria-live="polite">插入一张湖景，把沿途的故事写在图下。每一页都是普通的 Markdown 文件。</p>
+<img id="screen" src="journal.jpg" alt="西湖的清晨图文笔记" width="1920" height="1230">
+</section>
+<section id="download">
+<img width="76" height="76" src="zheye.svg" alt="">
+<h2>打开折页，写下第一页。</h2>
+<p>内置杭州旅行示例，无需登录即可开始写作。</p>
+<div class="actions">
+<a class="primary" href="https://github.com/zmzai-cloud/zheye/releases/download/v0.1.0/Zheye-0.1.0-macOS-arm64.dmg">macOS · Apple Silicon ↓</a>
+<a class="secondary" href="https://github.com/zmzai-cloud/zheye/releases/download/v0.1.0/Zheye-0.1.0-Windows-x64-Setup.exe">Windows · x64 ↓</a>
+</div>
+<small>v0.1.0　Mac 版未公证，Windows 版未签名。<a href="https://github.com/zmzai-cloud/zheye/releases/tag/v0.1.0">发布说明与校验文件 ↗</a></small>
+</section>
+</main>
+<footer><span>折页　/　ZMZAI</span><a href="https://github.com/zmzai-cloud/zheye/blob/main/LICENSE">MIT License ↗</a></footer>
+<dialog aria-label="折页宣传片"><button id="close" aria-label="关闭短片">×</button>
+<video controls playsinline preload="none" src="zheye.mp4" aria-label="杭州旅行示例，展示写作、双向链接与空间问答，配乐无旁白"></video></dialog>
+<script>
+const dialog=document.querySelector('dialog'),video=document.querySelector('video')
+document.querySelector('#play').onclick=()=>{dialog.showModal();video.play().catch(()=>{})}
+document.querySelector('#close').onclick=()=>dialog.close()
+dialog.onclick=e=>{if(e.target===dialog)dialog.close()}
+dialog.onclose=()=>video.pause()
+const tour=[
+ ['西湖的清晨图文笔记',document.querySelector('#caption').textContent],
+ ['出行清单与双向链接','用 [[双向链接]] 把游记、清单和路线连起来。装好相机，勾掉第一项。'],
+ ['带有两处引用的空间问答示例','问问「只有一个早晨，怎么安排？」点引用回看路线。AI 优先调用本机 ZMZAI Code，相关内容可能发送给模型服务。']
+]
+const tabs=document.querySelectorAll('.tabs button')
+tabs.forEach((button,i)=>button.onclick=()=>{
+ tabs.forEach(t=>t.setAttribute('aria-pressed',String(t===button)))
+ const shot=document.querySelector('#screen')
+ shot.src=button.dataset.img+'.jpg'
+ shot.alt=tour[i][0]
+ document.querySelector('#caption').textContent=tour[i][1]
+})
+</script>
+</body></html>

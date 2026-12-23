@@ -440,7 +440,7 @@ function ensureMock(): MockState {
   const assets = new Map<string, string>();
   assets.set(
     "assets/demo.svg",
-    `data:image/svg+xml;base64,${btoa(demoImage)}`,
+    `data:image/svg+xml;base64,${btoa(String.fromCharCode(...new TextEncoder().encode(demoImage)))}`,
   );
   pages.set(
     "从这里开始.md",

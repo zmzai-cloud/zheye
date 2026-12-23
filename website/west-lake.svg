@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320">
+ <defs>
+  <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#bacfd3"/><stop offset=".61" stop-color="#fae8c8"/><stop offset="1" stop-color="#8faeb2"/></linearGradient>
+  <linearGradient id="lake" x2="0" y2="1"><stop stop-color="#e1e2d4"/><stop offset="1" stop-color="#83aaac"/></linearGradient>
+  <path id="roof" d="M-24 0 Q-11 1 0-7 Q11 1 24 0 L14 4 H-14Z"/>
+ </defs>
+ <path fill="url(#sky)" d="M0 0h1200v320H0z"/>
+ <circle cx="378" cy="113" r="44" fill="#fff6d6"/>
+ <path fill="#aec1bd" d="M0 85L113 110 185 94 284 139 344 132 451 162 556 113 621 129 736 76 843 139 961 89 1200 159V220H0Z"/>
+ <path fill="#849fa0" d="M0 105Q89 119 120 139T282 161L395 182 524 158 606 173 688 146 780 173 958 128 1109 81 1200 75V220H0Z"/>
+ <g fill="#415e63" transform="translate(902,85)">
+  <path d="M-11 79L-9 0H9L12 79ZM-2-5L0-25 2-5Z"/>
+  <use href="#roof" transform="scale(.75)"/><use href="#roof" transform="translate(0 13) scale(.83)"/><use href="#roof" transform="translate(0 27) scale(.9)"/><use href="#roof" transform="translate(0 41)"/><use href="#roof" transform="translate(0 56) scale(1.12)"/>
+ </g>
+ <path fill="#47696b" d="M1200 82Q1109 102 1050 151Q1002 170 953 151T846 159Q797 187 703 190L600 199H1200Z"/>
+ <path fill="url(#lake)" d="M0 197H1200V320H0Z"/>
+ <path fill="#54777a" d="M0 120Q74 145 108 170T339 204L0 211Z"/>
+ <path fill="#587777" opacity=".35" d="M1200 197H622L874 210 819 215 1001 217 945 225 1200 235Z"/>
+ <g stroke="#fff3d3" stroke-width="3" opacity=".8"><path d="M330 204h99m-78 8h48m-89 9h115m-59 11h88m-123 12h70m-43 11h34m-91 14h136m-66 14h52m-126 14h90"/></g>
+ <g fill="#29484e"><path d="M538 249q49 6 107-1l-16 9h-78zM563 248q5-23 19-21h24q11 2 14 21h-5q-4-14-11-14h-22q-10 0-14 14Z"/><circle cx="551" cy="230" r="4"/><path d="M546 247l3-13h5l4 14Z"/><path stroke="#29484e" stroke-width="2" d="M558 235l-44 26"/></g>
+ <path fill="none" stroke="#537c80" stroke-width="2" d="M491 265h104m-35 5h95m81-46h61m-673 32h132m657 36h217M68 304h95"/>
+ <path fill="none" stroke="#4b6164" stroke-width="2" d="M489 90q7-4 13 2q4-7 11-7m14-16q6-3 11 3q4-6 9-6"/>
+</svg>

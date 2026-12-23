@@ -1,0 +1,49 @@
+*{box-sizing:border-box}
+body{background:#fffbf3;color:#1d373b;margin:0;font:16px/1.65 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;text-align:center}
+header,footer,nav,.brand,.actions,.tabs{display:flex;align-items:center}
+header,footer{max-width:1180px;margin:auto;padding:23px 5%;justify-content:space-between}
+nav{gap:clamp(16px,3vw,40px);font-size:15px}
+.brand{font-size:23px;font-weight:650;gap:10px;letter-spacing:2px}
+a,button{cursor:pointer;color:inherit;text-decoration:none;font:inherit}
+button{background:none;border:0}
+a:hover,button:hover,b,h1 span{color:#bc482e}
+.hero{padding:clamp(45px,7vw,108px) 10px max(260px,24vw);position:relative;isolation:isolate}
+.hero:before{content:"";position:absolute;inset:auto 0 0;z-index:-1;height:max(325px,26.67vw);background:center bottom/cover no-repeat url(west-lake.svg);mask-image:linear-gradient(transparent,#000 31%)}
+h1,h2{font-family:"Songti SC","STSong","Noto Serif CJK SC",serif;line-height:1.28;margin:0}
+h1{font-size:clamp(36px,6.4vw,98px);padding-left:.8em;letter-spacing:.02em}
+h2{font-size:clamp(29px,3.6vw,52px)}
+p{color:#516366;line-height:1.9;font-size:clamp(15px,1.42vw,19px);margin:22px auto}
+.actions,.tabs{justify-content:center;gap:16px;flex-wrap:wrap;margin:28px auto}
+.primary,.secondary,#play,.tabs button{border-radius:99px;padding:13px 24px;font-weight:550;transition:background .2s}
+.primary{background:#223f41;color:white}
+.primary:hover{background:#365c5c;color:white}
+.secondary,#play{border:1px solid #283f4038;background:#fffaf1ca}
+small{font-size:13px;font-weight:400;color:#506467}
+b{font-size:13px;margin-right:6px}
+#tour,#download{padding:100px 5%}
+#tour{background:#f1f4ee}
+.tabs{gap:4px;margin-bottom:0}
+.tabs button{padding:8px 22px}
+button[aria-pressed=true]{background:#d9e6e1;color:#143438}
+#caption{max-width:760px;min-height:3.8em;font-size:16px}
+#screen{width:min(100%,1090px);height:auto;border-radius:15px;box-shadow:0 28px 70px #11343621,0 0 0 1px #23373719}
+#download h2{margin-top:24px}
+small a{text-decoration:underline}
+footer{border-top:1px solid #1d373b22;font-size:14px}
+dialog{background:transparent;border:none;padding:44px 0 0;width:min(1100px,94vw)}
+dialog::backdrop{background:#101d20e8}
+video{width:100%;display:block;border-radius:12px;max-height:80vh}
+#close{position:absolute;right:0;top:0;color:white;font:32px/40px sans-serif}
+@media(max-width:620px){
+header{padding:16px 5%}
+.brand{gap:5px;font-size:20px}
+nav{font-size:14px}
+.actions{gap:10px;font-size:14px}
+#play,.primary,.secondary{padding:12px 16px}
+#download .actions{flex-direction:column}
+#tour,#download{padding:64px 5%}
+.tabs button{padding:8px 15px}
+#caption{font-size:14px;min-height:5.7em}
+#screen{border-radius:7px}
+.hero:before{background-position:64% bottom}
+}

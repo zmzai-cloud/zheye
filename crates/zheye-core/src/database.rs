@@ -519,9 +519,7 @@ pub fn parse_db(content: &str) -> Result<DbConfig> {
     let frontmatter = parse_frontmatter_map(content);
     let kind = frontmatter.get("tome-type").and_then(Value::as_str);
     if kind != Some("database") {
-        return Err(invalid(
-            "不是 .db.md 页面（缺少数据库类型声明）",
-        ));
+        return Err(invalid("不是 .db.md 页面（缺少数据库类型声明）"));
     }
     let json = extract_db_json(content)?;
     let config: DbConfig = serde_json::from_str(json)
