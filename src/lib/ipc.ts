@@ -431,7 +431,7 @@ function mockHash(s: string): string {
 
 function ensureMock(): MockState {
   if (mock) return mock;
-  const welcome = `# 欢迎来到折页\n\n这是一个**本地优先**的个人 wiki：页面就是磁盘上的 Markdown 文件。\n\n- 按 \`⌘K\` 打开命令栏\n- 按 \`⌘N\` 新建页面\n- 在空段落输入 \`/\` 插入标题、列表、代码块、表格\n\n相关：[[从这里开始]] · 标签 #欢迎 #折页\n\n> 这一页可以删掉。\n`;
+  const welcome = `# 欢迎来到折页\n\n这是一个**本地优先**的个人知识库。每一页都是本地的 Markdown 文件。\n\n- 按 \`⌘K\` 打开命令栏\n- 按 \`⌘N\` 新建页面\n- 在空段落输入 \`/\` 插入标题、列表、代码块、表格\n\n相关：[[从这里开始]] · 标签 #欢迎 #折页\n\n> 这一页可以删掉。\n`;
   const start = `# 从这里开始\n\n写下任何东西，折页 会把它保存成 \`.md\` 文件。\n`;
   const pages = new Map<string, { content: string; hash: string }>();
   pages.set("欢迎.md", { content: welcome, hash: mockHash(welcome) });
@@ -1389,7 +1389,7 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
                 index: 1,
                 bankId,
                 bankName: "Personal",
-                text: "个人 wiki：页面就是磁盘上的 Markdown 文件。",
+                text: "个人知识库。每一页都是本地的 Markdown 文件。",
                 type: "world",
                 score: 0.92,
                 link: `/banks/${bankId}/memories`,
@@ -1399,7 +1399,7 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
             totalHits: 1,
             query,
           });
-          const answer = `根据这个空间的记忆，折页是一个本地优先的个人 wiki，页面直接保存为 Markdown 文件 [1]。你问的是「${query}」。`;
+          const answer = `根据这个空间的记忆，折页是一个本地优先的个人知识库，页面直接保存为 Markdown 文件 [1]。你问的是「${query}」。`;
           let cursor = 0;
           const interval = window.setInterval(() => {
             if (state.cancelledAsks.has(requestId)) {

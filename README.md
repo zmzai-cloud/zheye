@@ -1,6 +1,6 @@
 # 折页 · Zheye
 
-用普通 Markdown 文件写下想法，链接笔记，向自己的资料提问。折页是 ZMZAI 的本地优先个人知识库。
+折页是 ZMZAI 推出的开源个人知识库，采用本地优先的设计。你的笔记以普通 Markdown 文件保存在电脑上。用双向链接整理资料，向 AI 提问，再点击回答中的引用核对原文。
 
 [官网](https://zheye.zmzai.cloud) · [下载桌面应用](https://github.com/zmzai-cloud/zheye/releases/latest)
 

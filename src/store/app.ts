@@ -940,7 +940,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       if (opts?.createStarter && flattenPages(tree).length === 0) {
         const created = await ipc.vaultCreatePage(spaceId, null, "从这里开始");
         const starter =
-          "# 从这里开始\n\n折页是一个**本地优先**的个人 wiki：页面就是磁盘上的普通 Markdown 文件。\n\n- 按 `⌘K` 打开命令栏\n- 按 `⌘N` 新建页面\n- 在空段输入 `/` 插入标题、列表、代码块、表格\n\n> 这一页可以删掉。\n";
+          "# 从这里开始\n\n折页是一个**本地优先**的个人知识库。每一页都是本地的 Markdown 文件。\n\n- 按 `⌘K` 打开命令栏\n- 按 `⌘N` 新建页面\n- 在空段输入 `/` 插入标题、列表、代码块、表格\n\n> 这一页可以删掉。\n";
         await ipc.vaultWrite(spaceId, created.path, starter, created.hash);
         tree = await ipc.vaultTree(spaceId);
         set({ tree });
