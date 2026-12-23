@@ -1,0 +1,8 @@
+zheye.zmzai.cloud {
+	root * /var/www/zheye/current
+	encode zstd gzip
+	header X-Content-Type-Options nosniff
+	header Referrer-Policy strict-origin-when-cross-origin
+	header /downloads/* Cache-Control "public, max-age=86400"
+	file_server
+}
