@@ -92,3 +92,26 @@ it("clears a finished preview when the writing action changes", async () => {
   get().setAiWriteFields({ action: "translate" });
   expect(get().aiWrite).toMatchObject({ status: "editing", result: "" });
 });
+
+it("ignores a cancelled draft and keeps custom prompts out of other actions", async () => {
+  get().openAiWrite("custom", "原文", { from: 1, to: 3 });
+  get().setAiWriteFields({ instruction: "缩短为一句话" });
+  await get().startAiWrite();
+  const first = get().aiWrite!.requestId!;
+  expect(ipc.aiActionStart).toHaveBeenCalledWith(
+    first, "custom", "原文", null, "缩短为一句话", null,
+  );
+  get().stopAiWrite();
+  expect(ipc.aiActionCancel).toHaveBeenCalledWith(first);
+  get().setAiWriteFields({ action: "rewrite" });
+  await get().startAiWrite();
+  const next = get().aiWrite!.requestId!;
+  expect(ipc.aiActionStart).toHaveBeenLastCalledWith(
+    next, "rewrite", "原文", null, null, null,
+  );
+  get().handleAiActionStream({ requestId: first, event: "delta", data: { text: "迟到" } });
+  expect(get().aiWrite).toMatchObject({ requestId: next, status: "streaming", result: "" });
+  get().closeAiWrite();
+  expect(ipc.aiActionCancel).toHaveBeenCalledWith(next);
+  expect(get().aiWrite).toBeNull();
+});

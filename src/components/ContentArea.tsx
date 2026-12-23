@@ -883,7 +883,7 @@ export function ContentArea() {
                     className={`content-card${sidebarCollapsed ? " is-sidebar-collapsed" : ""}${panes.length > 1 ? " is-split-active" : ""}`}
                   >
                     <Toolbar />
-                    {panes.length === 1 && <TravelGuide />}
+                    <TravelGuide />
                     <div className="content-body">
                       {sidebarCollapsed && (
                         <button

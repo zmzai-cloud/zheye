@@ -184,6 +184,18 @@ results.themeColors = await settingsModal.locator(".theme-color-field input").co
 await settingsModal.locator(".segmented-item", { hasText: /^暗$/ }).click();
 await page.waitForTimeout(300);
 results.themeDark = await page.evaluate(() => document.documentElement.dataset.spaceMode);
+// A saved sepia paper preset must not override the dark canvas.
+const black = "rgb(0, 0, 0)";
+for (const [selector, expected] of Object.entries({
+  ".app-shell": black,
+  ".sidebar": "rgb(20, 20, 20)",
+  ".content-card": black,
+  ".doc-toolbar": black,
+  ".settings-modal": "rgb(32, 32, 32)",
+})) {
+  const background = await page.locator(selector).first().evaluate((el) => getComputedStyle(el).backgroundColor);
+  if (background !== expected) throw Error(selector + " expected " + expected + ", got " + background);
+}
 await page.screenshot({ path: `${outDir}m3-theme.png` });
 await settingsModal.locator(".segmented-item", { hasText: "自动" }).click();
 await page.waitForTimeout(200);
@@ -1066,10 +1078,22 @@ await page.waitForSelector(".bubble-toolbar", { timeout: 2000 });
 await page.locator('.bubble-toolbar button[title="AI 写作"]').click();
 await page.waitForSelector(".ai-write-menu", { timeout: 2000 });
 results.aiWriteMenuActions = await page.locator(".ai-write-menu-item").count();
+if (await page.locator(".ai-write-result").count()) throw Error("Unexpected empty preview");
+await page.locator(".ai-write-menu-item", { hasText: "翻译" }).click();
+await page.locator("#write-field").fill("日本語");
+await page.keyboard.press("Enter");
+await page.waitForSelector(".ai-write-result.is-done", { timeout: 3000 });
+if (!(await page.locator(".ai-write-result").innerText()).includes("日本語")) throw Error("Target ignored");
+await page.getByRole("button", { name: "返回写作动作" }).click();
+await page.locator(".ai-write-menu-item", { hasText: "自定义" }).click();
+if (await page.locator(".ai-write-generate").isEnabled()) throw Error("Empty prompt enabled");
+await page.locator("#write-field").fill("用一句话概括");
+await page.keyboard.press("Enter");
+await page.waitForSelector(".ai-write-result.is-done", { timeout: 3000 });
+await page.getByRole("button", { name: "返回写作动作" }).click();
 await page.locator(".ai-write-menu-item", { hasText: "改写" }).click();
 await page.waitForSelector(".ai-write-modal", { timeout: 2000 });
-results.aiWriteSelection = await page.locator(".ai-write-selection").innerText();
-await page.locator(".ai-write-generate").click();
+results.aiWriteSelection = await page.locator(".ai-write-selection").textContent();
 await page.waitForSelector(".ai-write-result.is-done", { timeout: 3000 });
 results.aiWriteResult = await page.locator(".ai-write-result").innerText();
 await page.screenshot({ path: `${outDir}m4-ai-write.png` });
@@ -1092,7 +1116,6 @@ await page.locator('.bubble-toolbar button[title="AI 写作"]').click();
 await page.waitForSelector(".ai-write-menu", { timeout: 2000 });
 await page.locator(".ai-write-menu-item", { hasText: "续写" }).click();
 await page.waitForSelector(".ai-write-modal", { timeout: 2000 });
-await page.locator(".ai-write-generate").click();
 await page.waitForSelector(".ai-write-result.is-done", { timeout: 3000 });
 await page.locator(".ai-write-insert").click();
 await page.waitForSelector(".ai-write-modal", { state: "detached", timeout: 2000 });
@@ -1110,7 +1133,7 @@ await page.locator(".palette-input-row input").fill("AI 写作");
 await page.waitForTimeout(200);
 await page.locator(".palette-item", { hasText: "AI 写作" }).first().click();
 await page.waitForSelector(".ai-write-modal", { timeout: 2500 });
-results.aiWriteFromPalette = await page.locator(".ai-write-selection").innerText();
+results.aiWriteFromPalette = await page.locator(".ai-write-selection").textContent();
 await page.keyboard.press("Escape");
 await page.waitForTimeout(200);
 
@@ -1551,6 +1574,55 @@ results.exportDocxToast = await page.locator(".toasts").innerText();
 await page.waitForTimeout(300);
 await runPaletteCommand("打印", "打印");
 results.exportPdfToast = await page.locator(".toasts").innerText();
+
+// Replay is available to existing users, including those without a sample space.
+const tour = await browser.newPage({ viewport: { width: 900, height: 600 }, colorScheme: "dark" });
+tour.setDefaultTimeout(5000);
+tour.on("pageerror", (err) => errors.push("tour: " + err.message));
+tour.on("console", (msg) => { if (msg.type() === "error") errors.push("tour: " + msg.text()); });
+await tour.goto(base, { waitUntil: "networkidle" });
+await tour.locator(".tree-page", { hasText: "欢迎" }).click();
+const guide = tour.locator(".travel-guide");
+const replay = "重新开始新手引导";
+const openTourSettings = async () => {
+  await tour.keyboard.press("Meta+Comma");
+  await tour.locator(".settings-modal").getByRole("button", { name: replay }).click();
+};
+await openTourSettings();
+await tour.getByRole("alertdialog").getByText("取消").click();
+if (await tour.locator(".space-pill.is-active").getAttribute("title") !== "Personal")
+  throw Error("Cancelling the guide changed spaces");
+await openTourSettings();
+await tour.getByRole("button", { name: "创建并开始" }).click();
+await guide.getByText("1 / 3").waitFor();
+await guide.getByText("打开出行清单").click();
+await tour.locator(".tome-prose input[type=checkbox]").first().check();
+await guide.getByText("清单已更新").waitFor();
+await guide.getByText("下一步").click();
+await guide.getByText("打开问答").click();
+await guide.getByText("完成引导").click();
+await guide.waitFor({ state: "hidden" });
+await tour.locator('.space-pill[title="Personal"]').click();
+await tour.locator(".tree-page", { hasText: "欢迎" }).waitFor();
+await tour.locator('.space-pill[title="杭州旅行示例"]').click();
+await tour.locator(".tome-prose h1", { hasText: "出行清单" }).waitFor();
+if (await guide.isVisible()) throw Error("Completed guide reopened automatically");
+await tour.locator('.space-pill[title="Personal"]').click();
+await tour.locator(".tree-page", { hasText: "欢迎" }).waitFor();
+await tour.locator(".account-row").click();
+await tour.locator(".glass-menu-item", { hasText: replay }).click();
+await guide.getByText("1 / 3").waitFor();
+await tour.locator(".tome-prose h1", { hasText: "西湖的清晨" }).waitFor();
+await guide.getByText("打开出行清单").click();
+await guide.getByText("清单已更新").waitFor();
+await guide.getByRole("button", { name: "跳过引导" }).click();
+await tour.keyboard.press("Meta+K");
+await tour.locator(".palette-input-row input").fill("用户指引");
+await tour.locator(".palette").getByText(replay).click();
+await guide.getByText("1 / 3").waitFor();
+if (await tour.locator(".space-pill:not(.space-add)").count() !== 2)
+  throw Error("Replaying duplicated the sample space");
+await tour.close();
 
 console.log(JSON.stringify({ results, errors }, null, 2));
 await browser.close();

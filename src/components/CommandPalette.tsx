@@ -348,20 +348,12 @@ export function CommandPalette() {
         },
       },
     ];
-    const guide = store.prefs.guide;
-    if (guide && guide.spaceId === activeSpaceId) {
-      commands.push({
-        id: "cmd-replay-guide",
-        title: "重新开始新手引导",
-        keywords: "杭州 入门 示例 tour guide",
-        run: () => {
-          store.updatePrefs({ guide: { ...guide, step: 1 } });
-          if (store.tree.some((item) => item.path === "西湖的清晨.md")) {
-            void store.openPage("西湖的清晨.md");
-          }
-        },
-      });
-    }
+    commands.push({
+      id: "cmd-replay-guide",
+      title: t("重新开始新手引导"),
+      keywords: "重新运行 用户指引 新手指引 新手引导 教程 杭州 入门 示例 tour guide onboarding",
+      run: () => void store.replayGuide(),
+    });
     const commandItems: PaletteItem[] = commands
       .filter((c) => !q || c.title.toLowerCase().includes(q) || c.keywords.includes(q))
       .map((c) => ({

@@ -50,15 +50,16 @@ export function applySpaceTheme(space: SpaceEntry | null | undefined): void {
   const [c1, c2 = c1] = theme.colors;
   const dark = theme.mode === "dark" || (theme.mode === "auto" && resolveSystemDark());
   // Code-aligned chrome stays neutral; Space color is a local accent only.
-  root.style.setProperty("--space-accent", c1);
+  const defaultAccent = c1.toLowerCase() === DEFAULT_SPACE_THEME.colors[0];
+  root.style.setProperty("--space-accent", dark && defaultAccent ? "#303030" : c1);
   root.style.setProperty("--space-accent-ink", mixHex(c1, "#000000", 0.16));
   root.style.setProperty("--space-accent-2", c2);
   root.style.setProperty("--space-accent-3", theme.colors[2] ?? c2);
-  root.style.setProperty("--space-bg-a", dark ? "#0f1521" : "#f3f6fb");
-  root.style.setProperty("--space-bg-b", dark ? "#101521" : "#eef3fa");
+  root.style.setProperty("--space-bg-a", dark ? "#000000" : "#f3f6fb");
+  root.style.setProperty("--space-bg-b", dark ? "#000000" : "#eef3fa");
   root.style.setProperty(
     "--space-tint",
-    dark ? "rgba(162, 188, 255, 0.14)" : "rgba(40, 78, 188, 0.08)",
+    dark ? "rgba(255, 255, 255, 0.12)" : "rgba(40, 78, 188, 0.08)",
   );
   root.style.setProperty("--grain-opacity", (theme.grain * 0.035).toFixed(3));
   root.dataset.spaceMode = dark ? "dark" : "light";

@@ -121,6 +121,7 @@ export async function pickSavePath(
 export const ipc = {
   bootstrap: () => call<Bootstrap>("bootstrap"),
   spacesList: () => call<SpaceRegistry>("spaces_list"),
+  createGuideSpace: () => call<SpaceEntry>("create_guide_space"),
   spaceCreate: (folder: string, name?: string) =>
     call<SpaceEntry>("space_create", { folder, name: name ?? null }),
   spaceAddExisting: (folder: string, name?: string) =>
@@ -416,6 +417,8 @@ interface MockState {
 
 const mockSynced = new Map<string, string>();
 let mock: MockState | null = null;
+const mockSpaces = new Map<string, MockState>();
+const mockEntries = () => Array.from(mockSpaces.values(), (s) => s.space);
 const mockListeners: Array<(payload: VaultChange) => void> = [];
 const mockAskListeners: Array<(payload: AskStreamPayload) => void> = [];
 const mockAiActionListeners: Array<(payload: AiActionStreamPayload) => void> = [];
@@ -430,7 +433,14 @@ function mockHash(s: string): string {
 }
 
 function ensureMock(): MockState {
-  if (mock) return mock;
+  if (!mock) {
+    mock = makeMock();
+    mockSpaces.set(mock.space.id, mock);
+  }
+  return mock;
+}
+
+function makeMock(): MockState {
   const welcome = `# 欢迎来到折页\n\n这是一个**本地优先**的个人知识库。每一页都是本地的 Markdown 文件。\n\n- 按 \`⌘K\` 打开命令栏\n- 按 \`⌘N\` 新建页面\n- 在空段落输入 \`/\` 插入标题、列表、代码块、表格\n\n相关：[[从这里开始]] · 标签 #欢迎 #折页\n\n> 这一页可以删掉。\n`;
   const start = `# 从这里开始\n\n写下任何东西，折页 会把它保存成 \`.md\` 文件。\n`;
   const pages = new Map<string, { content: string; hash: string }>();
@@ -450,7 +460,7 @@ function ensureMock(): MockState {
     },
   );
   const now = Date.now();
-  mock = {
+  return {
     space: {
       id: "sp_mock",
       path: "/mock/Notes",
@@ -494,7 +504,6 @@ function ensureMock(): MockState {
     ]),
     whiteboards: new Map(),
   };
-  return mock;
 }
 
 function mockTree(pages: Map<string, { content: string }>): TreeNode[] {
@@ -534,7 +543,7 @@ function mockTree(pages: Map<string, { content: string }>): TreeNode[] {
 }
 
 function mockEmit(paths: string[]) {
-  for (const fn of mockListeners) fn({ spaceId: "sp_mock", paths });
+  for (const fn of mockListeners) fn({ spaceId: ensureMock().space.id, paths });
 }
 
 function mockDirname(path: string): string {
@@ -858,20 +867,20 @@ function mockParseImportValue(kind: string, raw: string): unknown {
 }
 
 async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
-  const state = ensureMock();
+  const state = mockSpaces.get(String(args.spaceId)) ?? ensureMock();
   const ok = <R>(value: R) => value as unknown as T;
   switch (cmd) {
     case "bootstrap":
       return ok<Bootstrap>({
         configDir: "~/.tome",
-        registry: { version: 1, activeSpaceId: state.space.id, spaces: [state.space] },
+        registry: { version: 1, activeSpaceId: state.space.id, spaces: mockEntries() },
         prefs: state.prefs,
       });
     case "spaces_list":
       return ok<SpaceRegistry>({
         version: 1,
         activeSpaceId: state.space.id,
-        spaces: [state.space],
+        spaces: mockEntries(),
       });
     case "prefs_set": {
       state.prefs = args.prefs as Prefs;
@@ -1265,11 +1274,26 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
       if (changed.length > 0) mockEmit(changed);
       return ok(outcome);
     }
+    case "create_guide_space": {
+      const sample = makeMock();
+      sample.space = { ...sample.space, id: "guide_" + Date.now(), name: "杭州旅行示例", path: "/mock/杭州旅行示例" };
+      sample.pages.clear();
+      for (const [name, content] of [
+        ["西湖的清晨", "# 西湖的清晨\n\n从断桥沿白堤出发。"],
+        ["湖畔半日路线", "# 湖畔半日路线\n\n西湖、白堤、孤山。"],
+        ["出行清单", "# 出行清单\n\n- [ ] 相机"],
+      ]) sample.pages.set(name + ".md", { content, hash: mockHash(content) });
+      mockSpaces.set(sample.space.id, sample);
+      return ok(sample.space);
+    }
     case "space_set_active":
+      state.auth = ensureMock().auth;
+      state.prefs = ensureMock().prefs;
+      mock = state;
       return ok({
         version: 1,
         activeSpaceId: state.space.id,
-        spaces: [state.space],
+        spaces: mockEntries(),
       } satisfies SpaceRegistry);
     case "space_create":
     case "space_add_existing":
@@ -1290,7 +1314,7 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
       return ok({
         version: 1,
         activeSpaceId: state.space.id,
-        spaces: [state.space],
+        spaces: mockEntries(),
       } satisfies SpaceRegistry);
     case "space_set_theme": {
       if (args.spaceId === state.space.id) {
@@ -1302,7 +1326,7 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
       return ok({
         version: 1,
         activeSpaceId: state.space.id,
-        spaces: [state.space],
+        spaces: mockEntries(),
       } satisfies SpaceRegistry);
     }
     case "space_set_layout": {
@@ -1315,7 +1339,7 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
       return ok({
         version: 1,
         activeSpaceId: state.space.id,
-        spaces: [state.space],
+        spaces: mockEntries(),
       } satisfies SpaceRegistry);
     }
     case "space_set_order": {
@@ -1328,7 +1352,7 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
       return ok({
         version: 1,
         activeSpaceId: state.space.id,
-        spaces: [state.space],
+        spaces: mockEntries(),
       } satisfies SpaceRegistry);
     }
     case "auth_status":

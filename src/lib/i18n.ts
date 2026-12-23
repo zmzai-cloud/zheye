@@ -14,6 +14,7 @@ export const LANGUAGES: Array<{ id: Language; label: string }> = [
 /** Source Chinese string → Traditional Chinese / English translations. */
 export const DICTIONARY: Record<string, { "zh-TW": string; en: string }> = {
   // Settings
+  "重新开始新手引导": { "zh-TW": "重新開始新手引導", en: "Restart guided tour" },
   "界面语言": { "zh-TW": "介面語言", en: "Interface language" },
   "简体中文": { "zh-TW": "簡體中文", en: "Simplified Chinese" },
   "繁體中文": { "zh-TW": "繁體中文", en: "Traditional Chinese" },

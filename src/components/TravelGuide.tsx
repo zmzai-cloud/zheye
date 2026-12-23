@@ -22,7 +22,7 @@ export function TravelGuide() {
   const go = (next: number) => updatePrefs({ guide: { ...guide, step: next } });
   const finish = () => {
     go(0);
-    toast("按 ⌘K 搜索「新手引导」可以再看一次", "info");
+    toast("随时可在「外观与设置」中重新开始新手引导", "info");
   };
   const showFile = () => {
     void ipc.vaultReveal(spaceId, page.path).catch(() => toast("暂时无法在访达中显示文件", "error"));

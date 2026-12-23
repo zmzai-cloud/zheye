@@ -376,6 +376,7 @@ interface AppStore {
 
   init: () => Promise<void>;
   loadSpace: (spaceId: string, opts?: { createStarter?: boolean }) => Promise<void>;
+  replayGuide: () => Promise<void>;
   switchSpace: (spaceId: string) => Promise<void>;
   refreshTree: () => Promise<void>;
   openPage: (path: string, opts?: { skipHistory?: boolean }) => Promise<void>;
@@ -964,6 +965,58 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const payload = await isIpcError(error);
       get().toast(payload?.message ?? "加载空间失败", "error");
     }
+  },
+
+  replayGuide: async () => {
+    const { spaces, prefs, activeSpaceId } = get();
+    const sample = spaces.find((space) => space.id === prefs.guide?.spaceId);
+    const first = "西湖的清晨.md";
+    const start = async (existing?: SpaceEntry) => {
+      try {
+        await get().flushSave();
+        if (get().activeSpaceId !== activeSpaceId) return;
+        if (get().page?.dirty) {
+          get().toast("请先保存当前页面，再重新开始引导", "error");
+          return;
+        }
+        const entry = existing ?? await ipc.createGuideSpace();
+        if (!existing) {
+          set((state) => ({ spaces: [...state.spaces, entry] }));
+          get().updatePrefs({ guide: { spaceId: entry.id, step: 0 } });
+        }
+        if (get().activeSpaceId !== activeSpaceId || get().page?.dirty) return;
+        await get().switchSpace(entry.id);
+        if (get().activeSpaceId !== entry.id) return;
+        await get().openPage(first);
+        if (get().activeSpaceId !== entry.id || get().page?.path !== first) return;
+        set({ focusMode: false, sourceMode: false, aiOpen: false, findOpen: false });
+        if (get().sidebarCollapsed) get().toggleSidebar();
+        get().updatePrefs({ guide: { spaceId: entry.id, step: 1 } });
+      } catch (error) {
+        const payload = await isIpcError(error);
+        get().toast(payload?.message ?? "无法打开杭州旅行示例", "error");
+      }
+    };
+
+    get().setSettingsOpen(false);
+    if (sample) {
+      try {
+        const tree = await ipc.vaultTree(sample.id);
+        if (get().activeSpaceId !== activeSpaceId) return;
+        if (treeHasPath(tree, first) && treeHasPath(tree, "出行清单.md")) {
+          return start(sample);
+        }
+      } catch {
+        // A removed or offline folder must never be repopulated in place.
+      }
+    }
+    get().askConfirm({
+      title: "创建杭州旅行示例？",
+      message: (sample ? "原示例暂不可用或缺少引导页面。" : "") +
+        "折页会在本机新建一个独立空间，用三篇旅行笔记带你体验编辑、清单和 AI 问答。已有文件不会被覆盖。",
+      confirmLabel: "创建并开始",
+      onConfirm: () => start(),
+    });
   },
 
   switchSpace: async (spaceId) => {
@@ -1778,8 +1831,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
         current.action,
         current.selection,
         current.context || null,
-        current.instruction.trim() || null,
-        current.targetLang.trim() || null,
+        current.action === "custom" ? current.instruction.trim() : null,
+        current.action === "translate" ? current.targetLang.trim() : null,
       );
     } catch (error) {
       const payload = await isIpcError(error);

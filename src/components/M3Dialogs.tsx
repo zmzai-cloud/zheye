@@ -3,6 +3,7 @@ import {
   ArchiveRestore,
   Check,
   Clock,
+  Compass,
   FolderOpen,
   Image as ImageIcon,
   Keyboard,
@@ -608,6 +609,11 @@ export function SettingsDialog() {
             <button className="settings-switch" onClick={() => setSettingsOpen(true, sync ? "appearance" : "sync")}>
               {sync ? t("外观与设置") : t("同步管理")}
             </button>
+            {!sync && (
+              <button type="button" className="settings-switch" onClick={() => void useAppStore.getState().replayGuide()}>
+                <Compass size={14} />{t("重新开始新手引导")}
+              </button>
+            )}
           </div>
           <button
             type="button"

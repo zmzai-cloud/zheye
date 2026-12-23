@@ -53,6 +53,10 @@ export function Welcome() {
             {busy === "existing" ? "正在打开…" : "选用已有文件夹"}
           </button>
         </div>
+        <button type="button" className="settings-switch" disabled={busy !== null}
+          onClick={() => void useAppStore.getState().replayGuide()}>
+          用杭州旅行示例开始新手引导
+        </button>
         <p className="welcome-hint">
           「新建空间」请选择一个空文件夹（可在系统对话框里新建文件夹）。
         </p>

@@ -316,15 +316,7 @@ fn space_create(
     name: Option<String>,
 ) -> IpcResult<SpaceEntry> {
     let entry = space::create_space(&state.config_dir, Path::new(&folder), name)?;
-    let registry = space::load_registry(&state.config_dir)?;
-    sync_registry(&state, registry)?;
-    if let Err(err) = start_watcher(&app, &state, &entry.id, Path::new(&entry.path)) {
-        eprintln!(
-            "[zheye] failed to watch space {}: {}",
-            entry.id, err.message
-        );
-    }
-    Ok(entry)
+    register_open_space(app, state, entry)
 }
 
 #[tauri::command]
@@ -335,6 +327,20 @@ fn space_add_existing(
     name: Option<String>,
 ) -> IpcResult<SpaceEntry> {
     let entry = space::add_existing_space(&state.config_dir, Path::new(&folder), name)?;
+    register_open_space(app, state, entry)
+}
+
+#[tauri::command]
+fn create_guide_space(app: AppHandle, state: State<'_, AppState>) -> IpcResult<SpaceEntry> {
+    let entry = zheye_core::onboarding::create_sample(&state.config_dir)?;
+    register_open_space(app, state, entry)
+}
+
+fn register_open_space(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    entry: SpaceEntry,
+) -> IpcResult<SpaceEntry> {
     let registry = space::load_registry(&state.config_dir)?;
     sync_registry(&state, registry)?;
     if let Err(err) = start_watcher(&app, &state, &entry.id, Path::new(&entry.path)) {
@@ -2320,6 +2326,7 @@ pub fn run() {
             bootstrap,
             spaces_list,
             space_create,
+            create_guide_space,
             space_add_existing,
             space_remove,
             space_set_active,

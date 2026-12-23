@@ -33,6 +33,7 @@ export function AccountButton({ compact = false }: { compact?: boolean }) {
         openMenu(rect.left, rect.top - 6, [
           { label: t("外观与设置…"), hint: "⌘,", onSelect: () => settings(true) },
           { label: t("同步管理"), onSelect: () => settings(true, "sync") },
+          { label: t("重新开始新手引导"), onSelect: () => void useAppStore.getState().replayGuide() },
           ...(!name ? [{ label: t("重新登录"), onSelect: () => void login() }] : []),
           { label: "", separator: true },
           { label: t("退出登录"), danger: true, onSelect: () => void logout() },

@@ -57,13 +57,11 @@ import {
   splitFrontmatter,
 } from "../lib/markdown";
 import type { TreeNode } from "../lib/types";
-import type { AiWriteAction } from "../lib/types";
 import { useAppStore, type MenuItem, type OutlineItem } from "../store/app";
 import { SourceEditor } from "./SourceEditor";
 import { MermaidDiagram } from "./MermaidDiagram";
 import { EditorMinimap } from "./EditorMinimap";
 import { resolveAssetSpacePath } from "../lib/whiteboard";
-import { AI_WRITE_ACTIONS } from "./AiWriteDialog";
 import {
   ColumnsBlock,
   CardEmbed,
@@ -895,6 +893,7 @@ export function PageEditor() {
   const readOnly = useAppStore((s) =>
     s.page ? Boolean(s.readonlyPaths[s.page.path]) : false,
   );
+  const writing = useAppStore((s) => Boolean(s.aiWrite));
   const sourceMode = useAppStore((s) => s.sourceMode);
   const minimap = useAppStore((s) => s.prefs.minimap);
   const markDirty = useAppStore((s) => s.markDirty);
@@ -1467,7 +1466,16 @@ export function PageEditor() {
         } catch {
           context = "";
         }
+        let domRange: Range | null = null;
+        if (!empty && !editor.isDestroyed) {
+          const start = editor.view.domAtPos(from, 1);
+          const end = editor.view.domAtPos(to, -1);
+          domRange = document.createRange();
+          domRange.setStart(start.node, start.offset);
+          domRange.setEnd(end.node, end.offset);
+        }
         return {
+          domRange,
           text: empty ? "" : state.doc.textBetween(from, to, "\n"),
           from,
           to,
@@ -1849,7 +1857,7 @@ export function PageEditor() {
           ))}
         </div>
       )}
-      {bubble && !readOnly && !sourceMode && (
+      {bubble && !writing && !readOnly && !sourceMode && (
         <div
           className={`bubble-toolbar${bubble.below ? " is-below" : ""}${bubble.top > window.innerHeight * 0.55 ? " menu-above" : ""}`}
           style={{ left: bubble.left, top: bubble.top }}
@@ -2091,54 +2099,18 @@ function AnnotationControls({ editor }: { editor: Editor }) {
 }
 
 function AiWriteControls({ editor }: { editor: Editor }) {
-  const [open, setOpen] = useState(false);
-
-  const start = (action: AiWriteAction) => {
-    const { state } = editor;
-    const { from, to, empty, $from } = state.selection;
+  const open = () => {
+    const { doc, selection: { from, to, empty, $from } } = editor.state;
     if (empty) return;
-    const selection = state.doc.textBetween(from, to, "\n");
-    if (!selection.trim()) return;
-    let context = "";
-    try {
-      context =
-        $from.depth > 0
-          ? state.doc.textBetween($from.before(1), $from.after(1), "\n")
-          : "";
-    } catch {
-      context = "";
-    }
-    useAppStore
-      .getState()
-      .openAiWrite(action, selection, { from, to }, context.slice(0, 4000));
-    setOpen(false);
+    const text = doc.textBetween(from, to, "\n");
+    if (!text.trim()) return;
+    const context = $from.depth ? doc.textBetween($from.before(1), $from.after(1), "\n") : "";
+    useAppStore.getState().openAiWrite("rewrite", text, { from, to }, context.slice(0, 4000));
   };
 
   return (
-    <div className="ai-write-controls">
-      <ToolbarButton
-        active={false}
-        label="AI 写作"
-        onClick={() => setOpen((value) => !value)}
-      >
-        <Sparkles size={15} />
-      </ToolbarButton>
-      {open && (
-        <div className="ai-write-menu" role="menu" aria-label="AI 写作动作">
-          {AI_WRITE_ACTIONS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="menuitem"
-              className="ai-write-menu-item"
-              onClick={() => start(item.id)}
-            >
-              <span>{item.label}</span>
-              <small>{item.hint}</small>
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
+    <ToolbarButton active={false} label="AI 写作" onClick={open}>
+      <Sparkles size={15} />
+    </ToolbarButton>
   );
 }

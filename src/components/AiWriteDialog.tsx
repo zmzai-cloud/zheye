@@ -1,31 +1,22 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  AlertTriangle,
-  ArrowDown,
-  Check,
-  Copy,
-  Replace,
-  Sparkles,
-  Square,
-  X,
+  AlertTriangle, AlignLeft, ArrowDown, ArrowLeft, ArrowUp, Check, Copy,
+  Languages, Maximize2, MessageSquare, PenLine, Replace, RotateCcw, Sparkles, Square, Wand2, X,
 } from "lucide-react";
-
-import { AiChannel, AiProgress } from "./AiStatus";
+import { getEditorSelection } from "../lib/editorBridge";
+import { isMacPlatform } from "../lib/shortcuts";
 import type { AiWriteAction } from "../lib/types";
-import { useAppStore } from "../store/app";
+import { useAppStore, type AiWriteState } from "../store/app";
+import { AiChannel, AiProgress } from "./AiStatus";
 
-export const AI_WRITE_ACTIONS: Array<{
-  id: AiWriteAction;
-  label: string;
-  hint: string;
-}> = [
-  { id: "continue", label: "续写", hint: "从选区末尾自然续写" },
-  { id: "rewrite", label: "改写", hint: "让表达更清晰流畅，保持原意" },
-  { id: "translate", label: "翻译", hint: "翻译为指定目标语言" },
-  { id: "summarize", label: "总结", hint: "提炼选区关键信息与结论" },
-  { id: "expand", label: "扩写", hint: "补充细节、例子与解释" },
-  { id: "custom", label: "自定义", hint: "按自定义指令处理选区" },
-];
+const actions = [
+  { id: "rewrite", label: "改写", icon: Wand2, hint: "保持原意，让表达更清晰" },
+  { id: "continue", label: "续写", icon: PenLine, hint: "从选区末尾自然续写" },
+  { id: "summarize", label: "总结", icon: AlignLeft, hint: "提炼关键信息" },
+  { id: "expand", label: "扩写", icon: Maximize2, hint: "补充细节和例子" },
+  { id: "translate", label: "翻译", icon: Languages, hint: "选择目标语言" },
+  { id: "custom", label: "自定义", icon: MessageSquare, hint: "输入写作要求" },
+] as const;
 
 async function copyText(text: string): Promise<boolean> {
   try {
@@ -50,226 +41,231 @@ async function copyText(text: string): Promise<boolean> {
 }
 
 export function AiWriteDialog() {
-  const aiWrite = useAppStore((state) => state.aiWrite);
-  const setFields = useAppStore((state) => state.setAiWriteFields);
-  const startAiWrite = useAppStore((state) => state.startAiWrite);
-  const stopAiWrite = useAppStore((state) => state.stopAiWrite);
-  const closeAiWrite = useAppStore((state) => state.closeAiWrite);
-  const applyAiWrite = useAppStore((state) => state.applyAiWrite);
+  const state = useAppStore((s) => s.aiWrite);
+  return state ? <WritePopover state={state} /> : null;
+}
+
+function WritePopover({ state }: { state: AiWriteState }) {
+  const setFields = useAppStore((s) => s.setAiWriteFields);
+  const start = useAppStore((s) => s.startAiWrite);
+  const stop = useAppStore((s) => s.stopAiWrite);
+  const closeWrite = useAppStore((s) => s.closeAiWrite);
+  const origin = useRef<HTMLElement | null>(null);
+  const close = () => {
+    closeWrite();
+    origin.current?.focus({ preventScroll: true });
+  };
+  const apply = useAppStore((s) => s.applyAiWrite);
   const local = useAppStore((s) => s.localAi);
   const loggedIn = useAppStore((s) => s.auth?.loggedIn);
   const login = useAppStore((s) => s.login);
   const authBusy = useAppStore((s) => s.authBusy);
-  const [copied, setCopied] = useState(false);
-
   const dialog = useRef<HTMLDivElement>(null);
-  const generate = useRef<HTMLButtonElement>(null);
-  const open = Boolean(aiWrite);
+  const [copied, setCopied] = useState(false);
+  const [configuring, setConfiguring] = useState(false);
+  const connected = local?.available || loggedIn;
+  const streaming = state.status === "streaming";
+  const done = state.status === "done";
+  const editing = state.status === "editing";
+  const choosing = editing && !configuring;
+  const translate = state.action === "translate";
+  const field = translate ? state.targetLang : state.instruction;
+  const action = actions.find((item) => item.id === state.action)!;
+  const insertFirst = state.action === "continue" || state.action === "summarize";
+  const shortcut = isMacPlatform() ? "⌘" : "Ctrl+";
+
+  // Keep the actual text highlighted even when a prompt field takes focus.
+  useLayoutEffect(() => {
+    const el = dialog.current!;
+    const selection = getEditorSelection();
+    const range = selection?.from === state.from && selection.to === state.to
+      ? selection.domRange : null;
+    const editor = range?.startContainer.parentElement?.closest<HTMLElement>(".tome-prose");
+    origin.current = editor ?? null;
+    if (range && CSS.highlights && typeof Highlight !== "undefined") {
+      CSS.highlights.set("zheye-writing", new Highlight(range));
+    }
+    const position = () => {
+      const rect = range?.getBoundingClientRect();
+      const { offsetWidth: width, offsetHeight: height } = el;
+      const maxTop = window.innerHeight - height - 12;
+      const maxLeft = window.innerWidth - width - 12;
+      const anchored = rect && rect.height && rect.bottom > 0 && rect.top < window.innerHeight;
+      const left = anchored ? rect.left : (window.innerWidth - width) / 2;
+      let top = (window.innerHeight - height) / 2;
+      if (anchored) {
+        const above = rect.top - height - 10;
+        const below = rect.bottom + 10;
+        top = below <= maxTop || (above < 12 && rect.top < window.innerHeight - rect.bottom)
+          ? below : above;
+      }
+      top = Math.max(12, Math.min(maxTop, top));
+      el.style.top = top + "px";
+      el.style.left = Math.max(12, Math.min(maxLeft, left)) + "px";
+      el.classList.toggle("show-excerpt", !anchored || (top < rect.bottom && top + height > rect.top));
+    };
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(el);
+    if (editor) observer.observe(editor);
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", position, true);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", position, true);
+      CSS.highlights?.delete("zheye-writing");
+    };
+  }, [state.from, state.to]);
+
+  useLayoutEffect(() => {
+    const el = dialog.current!;
+    const target = el.querySelector<HTMLElement>("[data-primary]:enabled, input:enabled");
+    (target ?? el).focus({ preventScroll: true });
+    if (target instanceof HTMLInputElement && translate) target.select();
+  }, [state.status, choosing, translate]);
 
   useEffect(() => {
-    const modal = dialog.current;
-    if (!open || !modal) return;
-    if (!modal.contains(document.activeElement)) {
-      modal.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
-    }
-    const onKey = (event: KeyboardEvent) => {
-      if (event.isComposing) return;
-      if (event.key === "Enter" && event.metaKey) {
-        event.preventDefault();
-        generate.current?.click();
-        return;
-      }
-      if (event.key === "Tab") {
-        const controls = modal.querySelectorAll<HTMLElement>("button:enabled, input:enabled");
-        const first = controls[0];
-        const last = controls[controls.length - 1];
-        if (!modal.contains(document.activeElement) ||
-            document.activeElement === (event.shiftKey ? first : last)) {
-          event.preventDefault();
-          (event.shiftKey ? last : first)?.focus();
-        }
-        return;
-      }
-      if (event.key !== "Escape") return;
+    if (!copied) return;
+    const id = window.setTimeout(() => setCopied(false), 1300);
+    return () => window.clearTimeout(id);
+  }, [copied]);
+
+  const choose = (id: AiWriteAction) => {
+    setFields({ action: id });
+    if (id === "translate" || id === "custom") setConfiguring(true);
+    else void start();
+  };
+  const back = () => {
+    setConfiguring(false);
+    setCopied(false);
+    setFields({});
+  };
+  const onKey = (event: React.KeyboardEvent) => {
+    if (event.nativeEvent.isComposing) return;
+    const el = dialog.current!;
+    if (event.key === "Escape") {
       event.preventDefault();
-      closeAiWrite();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, closeAiWrite]);
-
-  if (!aiWrite) return null;
-  const streaming = aiWrite.status === "streaming";
-  const hasResult = aiWrite.result.length > 0;
-  const connected = local?.available || loggedIn;
-  const canGenerate =
-    connected &&
-    (aiWrite.action !== "translate" || aiWrite.targetLang.trim().length > 0) &&
-    aiWrite.selection.trim().length > 0 &&
-    (aiWrite.action !== "custom" || aiWrite.instruction.trim().length > 0);
-  const meta = AI_WRITE_ACTIONS.find((item) => item.id === aiWrite.action);
-  const generateLabel =
-    aiWrite.status === "error" || aiWrite.status === "stopped"
-      ? "重试"
-      : aiWrite.status === "done"
-        ? "重新生成"
-        : "生成";
-
-  const copyResult = async () => {
-    if (!aiWrite.result) return;
-    const ok = await copyText(aiWrite.result);
-    if (ok) {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1200);
-    } else {
-      useAppStore.getState().toast("复制失败", "error");
+      event.stopPropagation();
+      if (streaming) stop();
+      else close();
+    } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      if (!streaming && !event.repeat) el.querySelector<HTMLButtonElement>("[data-primary]:enabled")?.click();
+    } else if (event.key === "Tab") {
+      const buttons = el.querySelectorAll<HTMLElement>("button:enabled, input:enabled, [tabindex='0']");
+      const first = buttons[0];
+      const last = buttons[buttons.length - 1];
+      if (document.activeElement === el || document.activeElement === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }
     }
+  };
+  const copy = async () => {
+    if (await copyText(state.result)) setCopied(true);
+    else useAppStore.getState().toast("复制失败", "error");
   };
 
   return (
-    <div
-      className="modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !streaming) closeAiWrite();
-      }}
-    >
-      <div ref={dialog} className="modal-card ai-write-modal" role="dialog" aria-modal="true" aria-label="AI 写作">
-        <header className="m4-dialog-head">
-          <div className="m4-dialog-title">
-            <Sparkles size={16} />
-            <h3>AI 写作</h3>
-            <span className="m4-dialog-sub">⌘Enter 生成预览 · 应用后 ⌘Z 撤销</span>
-          </div>
-          <button type="button" className="icon-btn" title="关闭 (Esc)" onClick={closeAiWrite}>
-            <X size={16} />
+    <div className="ai-write-layer" onMouseDown={(event) => {
+      if (event.target === event.currentTarget && !streaming) close();
+    }}>
+      <div className="ai-write-modal" role="dialog" aria-modal="true" aria-label="AI 写作"
+        ref={dialog} tabIndex={-1} onKeyDown={onKey}>
+        <header className="ai-write-header">
+          {choosing || streaming ? <Sparkles size={16} /> : (
+            <button className="icon-btn" aria-label="返回写作动作" title="返回写作动作" onClick={back}>
+              <ArrowLeft size={16} />
+            </button>
+          )}
+          <strong>{choosing ? "AI 写作" : action.label}</strong>
+          <span>{done ? "预览" : "已选 " + Array.from(state.selection).length + " 字"}</span>
+          <span className="ai-write-model" title={local?.available ? local.model ?? "默认模型" : local?.reason ?? undefined}>
+            {local?.available ? "本地 Code" : loggedIn ? "远程 Memory" : ""}
+          </span>
+          <button className="icon-btn" title={streaming ? "停止并关闭" : "关闭 (Esc)"} aria-label="关闭 AI 写作" onClick={close}>
+            <X size={15} />
           </button>
         </header>
-
-        <AiChannel />
-        {!connected && local && (
+        <div className="ai-write-selection">{state.selection}</div>
+        {!connected && (
           <div className="ai-write-connect">
-            在 ZMZAI Code 中配置模型后刷新，或
-            <button className="ghost-btn" disabled={authBusy} onClick={() => void login()}>
+            <AiChannel />
+            {local && <button className="ghost-btn" disabled={authBusy} onClick={() => void login()}>
               {authBusy ? "正在等待登录…" : "登录使用远程 Memory"}
-            </button>
+            </button>}
           </div>
         )}
-
-        <div className="ai-write-actions" role="tablist" aria-label="写作动作">
-          {AI_WRITE_ACTIONS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="tab"
-              aria-selected={aiWrite.action === item.id}
-              className={`ai-write-action${aiWrite.action === item.id ? " is-active" : ""}`}
-              disabled={streaming}
-              onClick={() => setFields({ action: item.id })}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-        <div className="ai-write-hint">{meta?.hint}</div>
-
-        {aiWrite.action === "translate" && (
-          <label className="m4-field ai-write-field">
-            <span>目标语言</span>
-            <input
-              autoFocus
-              value={aiWrite.targetLang}
-              disabled={streaming}
-              placeholder="English / 日本語 / …"
-              onChange={(event) => setFields({ targetLang: event.target.value })}
-            />
-          </label>
-        )}
-        {aiWrite.action === "custom" && (
-          <label className="m4-field ai-write-field">
-            <span>自定义指令</span>
-            <input
-              autoFocus
-              value={aiWrite.instruction}
-              disabled={streaming}
-              placeholder="例如：改成更正式的语气"
-              onChange={(event) => setFields({ instruction: event.target.value })}
-            />
-          </label>
-        )}
-
-        <div className="ai-write-selection-label">选区</div>
-        <div className="ai-write-selection">{aiWrite.selection || "（未选择文本）"}</div>
-
-        {aiWrite.error && (
-          <div className="m4-inline-error" role="alert">
-            <AlertTriangle size={14} />
-            <span>{aiWrite.error}</span>
+        {choosing && (
+          <div className="ai-write-menu" role="group" aria-label="选择动作生成预览">
+            {actions.map(({ id, label, hint, icon: Icon }) => (
+              <button key={id} className="ai-write-menu-item" title={id === "custom" || id === "translate" ? hint : hint + " · 点击生成预览"}
+                data-primary={id === state.action ? "" : undefined}
+                disabled={!connected} onClick={() => choose(id)}>
+                <Icon size={16} />{label}
+              </button>
+            ))}
           </div>
         )}
-
-        <div className={`ai-write-result is-${aiWrite.status}`} aria-live="polite">
-          {hasResult ? (
-            <>
-              {aiWrite.result}
-              {streaming && <span className="stream-caret" />}
-            </>
-          ) : streaming ? (
-            <AiProgress label={local?.available ? "Code 正在生成预览" : "Memory 正在生成预览"} />
-          ) : (
-            <span className="ai-write-placeholder">{aiWrite.status === "editing" ? "生成的内容会显示在这里，原文保持不变。" : "原文未改动。"}</span>
-          )}
-        </div>
-
-        <footer className="ai-write-footer">
-          <div className="ai-write-footer-left">
+        {configuring && !streaming && !done && (
+          <form className="ai-write-field" onSubmit={(event) => { event.preventDefault(); if (connected && field.trim()) void start(); }}>
+            <label htmlFor="write-field">{translate ? "译为" : "要求"}</label>
+            <input id="write-field" value={field}
+              placeholder={translate ? "输入目标语言" : "例如，改成简洁的会议纪要"}
+              onChange={(event) => setFields(translate ? { targetLang: event.target.value } : { instruction: event.target.value })} />
+            <button className="btn btn-primary ai-write-generate" disabled={!connected || !field.trim()}
+              title={editing ? "生成预览 (Enter)" : "重试 (Enter)"} aria-label="生成预览" data-primary>
+              <ArrowUp size={16} />
+            </button>
+          </form>
+        )}
+        {state.error && <div className="m4-inline-error" role="alert"><AlertTriangle size={14} />{state.error}</div>}
+        {state.result && <div className={"ai-write-result is-" + state.status} tabIndex={0}>
+          {state.result}{streaming && <span className="stream-caret" />}
+        </div>}
+        {!editing && !(configuring && state.status === "error") && (
+          <footer className="ai-write-footer">
             {streaming ? (
-              <button type="button" className="btn btn-ghost ai-write-stop" onClick={stopAiWrite}>
-                <Square size={12} /> 停止
-              </button>
-            ) : (
-              <button
-                type="button"
-                ref={generate}
-                className="btn btn-primary ai-write-generate"
-                title="生成预览 (⌘Enter)"
-                disabled={!canGenerate}
-                onClick={() => void startAiWrite()}
-              >
-                {generateLabel}
-              </button>
-            )}
-            {aiWrite.status === "stopped" && (
-              <span className="ai-write-note">已停止生成。</span>
-            )}
-          </div>
-          <div className="ai-write-footer-right">
-            {hasResult && aiWrite.status === "done" && (
               <>
-                <button type="button" className="btn btn-ghost ai-write-copy" onClick={() => void copyResult()}>
-                  {copied ? <Check size={12} /> : <Copy size={12} />} {copied ? "已复制" : "复制"}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost ai-write-replace"
-                  disabled={aiWrite.from == null || aiWrite.to == null}
-                  onClick={() => applyAiWrite("replace")}
-                >
-                  <Replace size={12} /> 替换选区
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary ai-write-insert"
-                  onClick={() => applyAiWrite("insertBelow")}
-                >
-                  <ArrowDown size={12} /> 插入下方
-                </button>
+                <AiProgress label={"正在" + action.label} />
+                <button className="btn btn-ghost ai-write-stop" data-primary onClick={stop}><Square size={12} />停止</button>
+              </>
+            ) : (
+              <>
+                {state.status === "stopped" && <span role="status">已停止，原文未改动</span>}
+                {(done || !configuring) && (
+                  <button className="btn btn-ghost ai-write-generate" disabled={!connected}
+                    onClick={() => { setCopied(false); void start(); }}>
+                    <RotateCcw size={14} />{done ? "重新生成" : "重试"}
+                  </button>
+                )}
+                {done && (
+                  <>
+                    <button className="icon-btn ai-write-copy" title={copied ? "已复制" : "复制"}
+                      aria-label={copied ? "已复制" : "复制"} onClick={() => void copy()}>
+                      {copied ? <Check size={15} /> : <Copy size={15} />}
+                    </button>
+                    <span className="ai-write-spacer" />
+                    {[insertFirst ? "replace" : "insertBelow", insertFirst ? "insertBelow" : "replace"].map((mode, i) => {
+                      const replace = mode === "replace";
+                      const label = replace ? "替换选区" : "插入下方";
+                      return (
+                        <button key={mode} data-primary={i ? "" : undefined}
+                          className={"btn " + (i ? "btn-primary" : "btn-ghost") + (replace ? " ai-write-replace" : " ai-write-insert")}
+                          title={i ? label + " (" + shortcut + "Enter)" : label}
+                          disabled={replace && (state.from == null || state.to == null)}
+                          onClick={() => apply(replace ? "replace" : "insertBelow")}>
+                          {replace ? <Replace size={14} /> : <ArrowDown size={14} />}{label}
+                        </button>
+                      );
+                    })}
+                  </>
+                )}
               </>
             )}
-            <button type="button" className="btn btn-ghost ai-write-close" onClick={closeAiWrite}>
-              {streaming ? "停止并关闭" : "关闭"}
-            </button>
-          </div>
-        </footer>
+          </footer>
+        )}
       </div>
     </div>
   );

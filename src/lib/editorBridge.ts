@@ -28,6 +28,7 @@ let insertImageFn: ((src: string, alt: string) => boolean) | null = null;
 const documentTreeListeners = new Set<() => void>();
 
 export interface EditorSelectionInfo {
+  domRange: Range | null;
   text: string;
   from: number;
   to: number;
