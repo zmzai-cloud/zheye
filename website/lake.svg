@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 380" preserveAspectRatio="xMidYMid slice">
+<defs>
+ <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#aea6e9"/><stop offset=".32" stop-color="#f3bbc8"/><stop offset=".61" stop-color="#ffe1bc"/><stop offset="1" stop-color="#9985cd"/></linearGradient>
+ <radialGradient id="light"><stop stop-color="#ffe5a6"/><stop offset="1" stop-color="#ffc199" stop-opacity="0"/></radialGradient>
+ <linearGradient id="fog" x2="0" y2="1"><stop stop-color="#7164ad"/><stop offset="1" stop-color="#e1bad6"/></linearGradient>
+ <linearGradient id="water" x2="1" y2=".15"><stop stop-color="#938cda"/><stop offset=".29" stop-color="#ffc5b0"/><stop offset=".46" stop-color="#ffe0b4"/><stop offset=".7" stop-color="#e9b7d9"/><stop offset="1" stop-color="#8a83c2"/></linearGradient>
+ <filter id="noise"><feTurbulence type="fractalNoise" baseFrequency=".55" numOctaves="3"/></filter>
+ <filter id="jag" x="-5%" width="110%"><feTurbulence type="fractalNoise" baseFrequency=".055" numOctaves="4" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="12"/></filter>
+ <path id="roof" d="M-42 0Q-24 1 -8 -11L8 -11Q24 1 42 0L33 5H-33Z"/>
+ <path id="bird" d="M0 0Q10 -2 18 6Q20 -6 30 -9Q21 -4 19 10Q12 2 0 0"/>
+ <path id="ridge" d="M-20 230V120Q46 113 107 156T258 187Q325 164 402 207L542 242Z"/>
+</defs>
+<path fill="url(#sky)" d="M0 0H1200V380H0Z"/>
+<ellipse cx="508" cy="153" rx="435" ry="278" fill="url(#light)"/>
+<circle cx="506" cy="149" r="63" fill="#fff5d7"/>
+<path fill="#fff4df" opacity=".43" d="M20 100L382 83 276 95 566 93 203 104ZM546 132L760 126 681 133 900 137ZM753 66L1200 46 1092 57 1122 61Z"/>
+<g filter="url(#jag)">
+<path fill="#ae8fc0" opacity=".55" d="M-15 72Q156 67 235 138Q305 102 382 150L467 186Q530 130 602 153Q674 108 710 124L800 165Q912 97 991 109L1210 51V254H-15Z"/>
+<path fill="url(#fog)" d="M-20 84Q76 80 192 152T423 196L535 220Q675 173 744 160T887 120L985 159L1210 78V245H-20Z"/>
+<use href="#ridge" fill="#796bb2"/>
+<path fill="#675894" d="M726 234Q845 201 883 167T1014 152Q1094 108 1220 108V236Z"/>
+<path fill="#4c437f" d="M625 249L770 206Q866 202 920 167Q943 153 990 179L1045 186Q1101 142 1220 130V260Z"/>
+<path fill="#4a427f" d="M-12 159Q62 152 124 198L245 218 396 248H-12Z"/>
+</g>
+<g fill="#443769" transform="translate(945 126)">
+<path d="M-26 58L-19 -57H19L26 58ZM-2 -52V-90L3 -52Z"/>
+<use href="#roof" transform="translate(0 -59) scale(.68 1.6)"/><use href="#roof" transform="translate(0 -39) scale(.77 1)"/><use href="#roof" transform="translate(0 -18) scale(.86 1)"/><use href="#roof" transform="translate(0 4) scale(.92 1)"/><use href="#roof" y="28"/>
+<path stroke="#fbb89d" stroke-width="5" stroke-dasharray="4 7" d="M-16 -50H15M-16 -29H15M-16 -7H15M-16 15H15M-16 40H15"/>
+</g>
+<path fill="url(#water)" d="M0 234H1200V380H0Z"/>
+<path fill="#50447e" opacity=".29" d="M0 234H343L108 264 12 298H0ZM661 234L1200 298V234Z"/>
+<path fill="#fff3cb" opacity=".83" d="M466 236h108l-54 2Z M457 240h174l-87 2Z M481 244h128l-64 2Z M410 248h136l-68 2Z M394 252h134l-67 2Z M466 256h110l-55 2Z M464 260h156l-78 2Z M487 264h98l-49 2Z M511 268h40l-20 2Z M506 272h76l-38 2Z M449 276h134l-67 2Z M417 280h126l-63 2Z M459 284h54l-27 2Z M488 288h90l-45 2Z M384 292h170l-85 2Z M432 296h142l-71 2Z M449 300h44l-22 2Z M382 304h170l-85 2Z M457 308h62l-31 2Z M438 312h152l-76 2Z M400 316h148l-74 2Z M417 320h120l-60 2Z M499 324h80l-40 2Z M425 328h82l-41 2Z M494 332h60l-30 2Z M438 336h146l-73 2Z M465 340h160l-80 2Z M452 344h138l-69 2Z M506 348h46l-23 2Z M512 352h60l-30 2Z M431 356h106l-53 2Z M439 360h132l-66 2Z M450 364h118l-59 2Z M422 368h104l-52 2Z M428 372h124l-62 2Z M439 376h134l-67 2Z"/>
+<path stroke="#ffede2" stroke-width="2" opacity=".6" d="M0 271H266M791 290H1174M127 319H384M558 338H1005M110 358H326M562 252H769M29 287H197M1023 355H1200"/>
+<g fill="#343058">
+<use href="#bird" x="605" y="86"/><use href="#bird" transform="translate(658 61) scale(.7)"/><use href="#bird" transform="translate(681 86) scale(.45)"/>
+<path d="M601 307Q668 315 746 303L731 316H616ZM636 307Q636 280 655 280H685Q701 283 707 307H697Q693 285 680 285H657Q645 285 644 307Z"/>
+<circle cx="623" cy="284" r="4"/><path d="M620 287L627 288 629 310H617Z"/>
+<path stroke="#343058" stroke-width="2" d="M591 321L631 284"/>
+<path opacity=".38" d="M585 319H756L622 322 702 327H639L689 331H652Z"/>
+</g>
+<path filter="url(#noise)" opacity=".12" d="M0 0H1200V380H0Z"/>
+</svg>

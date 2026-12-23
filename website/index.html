@@ -4,63 +4,122 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>折页 · 本地优先的个人知识库</title>
-<meta name="description" content="折页是一款开源的个人知识库。笔记以 Markdown 文件保存在本机，支持双向链接、带引用的 AI 问答和离线写作。适用于 macOS 和 Windows。">
+<meta name="description" content="用折页建立开源的个人知识库。离线写 Markdown，用双向链接整理资料，让 AI 根据笔记回答问题，随时回看原文。支持 macOS 和 Windows。">
 <link rel="icon" href="zheye.svg">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=3">
+<script defer src="demo.js?v=3"></script>
 </head>
 <body>
-<header><a class="brand" href="./"><img width="40" height="40" src="zheye.svg" alt="">折页</a>
-<nav><a href="#tour">功能</a><a href="https://github.com/zmzai-cloud/zheye">GitHub ↗</a><a href="#download">下载 ↓</a></nav></header>
+<svg class="defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+<defs>
+<symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+<symbol id="doc" viewBox="0 0 24 24"><path d="M5 2.5h9l5 5V21H5ZM14 3v5h5M9 12h6m-6 4h5"/></symbol>
+<symbol id="spark" viewBox="0 0 24 24"><path d="M10 3C9 11 9 11 2 13c7 1 7 1 8 9 2-8 2-8 9-9-7-2-7-2-9-10ZM19 2v6m-3-3h6"/></symbol>
+<symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+<symbol id="side" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16"/></symbol>
+<symbol id="book" viewBox="0 0 24 24"><path d="M4 18V5q0-2 3-2h13v18H7q-3 0-3-2t3-2h13M9 3v14"/></symbol>
+<symbol id="mapIcon" viewBox="0 0 24 24"><path d="m2 6 7-3 6 3 7-3v15l-7 3-6-3-7 3zm7-3v15m6-12v15"/></symbol>
+<symbol id="check" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="m7 12 3 3 7-7"/></symbol>
+<symbol id="github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 1a11 11 0 0 0-3.48 21.43c.55.1.75-.23.75-.52v-2.05c-3.06.66-3.71-1.3-3.71-1.3-.5-1.28-1.22-1.62-1.22-1.62-1-.68.08-.67.08-.67 1.1.08 1.68 1.13 1.68 1.13.98 1.69 2.58 1.2 3.21.92.1-.71.39-1.2.7-1.47-2.44-.28-5.01-1.22-5.01-5.44 0-1.2.43-2.18 1.13-2.95-.11-.28-.49-1.4.11-2.91 0 0 .92-.3 3.03 1.12a10.42 10.42 0 0 1 5.52 0c2.1-1.42 3.03-1.12 3.03-1.12.6 1.51.22 2.63.11 2.91.7.77 1.13 1.75 1.13 2.95 0 4.23-2.58 5.16-5.03 5.43.4.34.75 1.01.75 2.04v3.03c0 .29.2.63.76.52A11 11 0 0 0 12 1Z"/></symbol>
+<symbol id="apple" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M17 1c0 3-2 5-5 5 0-3 2-5 5-5ZM21 8c-4 3-3 8 .5 9-1.3 3-3.2 6-5 6-1.5 0-2.7-1-4.2-1s-2.8 1-4.1 1C5.5 23 2 17.1 2 12.5 2 8.6 4.6 6 7.8 6c2 0 3.3 1.1 4.5 1.1S15.2 6 17 6c1.8 0 3 .8 4 2Z"/></symbol>
+<symbol id="win" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M2 2h9v9H2zm11 0h9v9h-9zM2 13h9v9H2zm11 0h9v9h-9z"/></symbol>
+</defs></svg>
+<header>
+<a href="./" class="brand"><img src="zheye.svg" width="40" height="40" alt="">折页</a>
+<nav><a href="#demo">产品体验</a><a href="#faq">常见问题</a><a href="https://github.com/zmzai-cloud/zheye"><svg><use href="#github"/></svg>GitHub</a></nav>
+<a class="mini" href="#download">下载折页</a>
+</header>
 <main>
-<section class="hero">
-<h1>本地优先的<span>个人知识库</span></h1>
-<p>笔记以 Markdown 文件保存在你的电脑上。<br>用双向链接整理资料，向 AI 提问，点击引用核对原文。</p>
-<div class="actions"><a class="primary" href="#download">免费下载　↓</a>
-<button id="play"><b>▶</b> 观看短片　<small>00:24</small></button></div>
-</section>
-<section id="tour">
-<h2>从笔记中找答案</h2>
-<div class="tabs">
-<button aria-pressed="true" data-img="journal">记录笔记</button>
-<button aria-pressed="false" data-img="check">关联页面</button>
-<button aria-pressed="false" data-img="ask">AI 问答</button>
+<section class="intro">
+<div class="art"></div>
+<h1>本地优先的<wbr><span>个人知识库<svg aria-hidden="true" viewBox="0 0 365 23" preserveAspectRatio="none"><path d="M4 20Q150 -12 359 12Q169 2 4 20Z" fill="currentColor"/></svg></span></h1>
+<p>用 Markdown 写笔记，用双向链接整理知识。<br>让 AI 从笔记中找答案，点引用回看原文。</p>
+<div class="actions">
+<a class="primary" href="#download"><svg><use href="#down"/></svg>免费下载</a>
+<button id="play"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m10 8 6 4-6 4Z" fill="currentColor"/></svg>观看演示 <small>0:24</small></button>
 </div>
-<p id="caption" aria-live="polite">在杭州旅行示例里打开「西湖的清晨」，把照片、见闻和行程计划放在同一页。</p>
-<img id="screen" src="journal.jpg" alt="西湖的清晨图文笔记" width="1920" height="1230">
-<p class="note">AI 优先调用本机的 ZMZAI Code。提问时，问题和相关笔记片段会发送给所用的模型服务。</p>
+</section>
+<section id="demo" aria-label="折页互动演示">
+<div class="glass">
+<div class="window">
+<div class="rail">
+<div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+<div class="space"><svg><use href="#book"/></svg>杭州旅行示例</div>
+<div class="label">空间页面</div>
+<div class="pages">
+<button data-page="morning" aria-pressed="true"><svg><use href="#doc"/></svg>西湖的清晨</button>
+<button data-page="route" aria-pressed="false"><svg><use href="#mapIcon"/></svg>湖畔半日路线</button>
+<button data-page="list" aria-pressed="false"><svg><use href="#check"/></svg>出行清单</button>
+</div>
+<div class="local"><i></i>本地 Markdown</div>
+</div>
+<div class="bar">
+<button id="sidebar" aria-label="切换侧栏" aria-expanded="true"><svg><use href="#side"/></svg></button>
+<span>杭州旅行示例</span><em>/</em><strong id="title">西湖的清晨</strong>
+<button class="toggle" aria-expanded="true" aria-controls="answers"><svg><use href="#spark"/></svg>问 AI</button>
+</div>
+<div class="paper" tabindex="0" aria-label="示例笔记">
+<article id="morning">
+<h2>西湖的清晨</h2>
+<img src="lake.svg" width="1200" height="380" alt="晨光下的西湖、雷峰塔与一叶小舟">
+<p>六点半，北山街的梧桐还在滴水。走到断桥，湖面上只划过一条小船。等它拐进荷叶深处，水面又把山影拼了回来。</p>
+<h3>沿白堤走到孤山</h3>
+<p>从断桥往西，过锦带桥，到平湖秋月停一停。今天只留一个上午，想把脚步放慢一点。具体时间记在<button data-page="route">湖畔半日路线</button>里。</p>
+<blockquote>最喜欢的十分钟，是在柳树下看一位爷爷给收音机调台。</blockquote>
+<p>出门前再看一眼<button data-page="list">出行清单</button>。</p>
+</article>
+<article id="route" hidden>
+<h2>湖畔半日路线</h2>
+<h3>06:30 · 断桥</h3><p>从北山街出发，沿白堤向西。给锦带桥边的荷花留十分钟，晨光从身后照过来。</p>
+<h3>07:20 · 平湖秋月</h3><p>在临水的长椅上吃早餐，画下对岸的山。下雨就去廊下听一会儿雨。</p>
+<h3>08:10 · 孤山</h3><p>沿孤山南路慢慢走，到西泠桥收尾。十点前回到北山街，找一家面馆吃片儿川。</p>
+<p>出发前翻一翻<button data-page="list">出行清单</button>。沿途的片段都写在<button data-page="morning">西湖的清晨</button>里。</p>
+</article>
+<article id="list" hidden>
+<h2>出行清单</h2><p>明早从断桥出发，轻装走完白堤和孤山。</p>
+<label><input type="checkbox"><span>装好相机和备用电池</span></label>
+<label><input type="checkbox"><span>带上速写本和铅笔</span></label>
+<label><input type="checkbox"><span>灌满水壶，放一把折叠伞在包里</span></label>
+<h3>想拍的画面</h3><p>桥洞的倒影、第一艘划过湖面的小船，还有树下读报的人。</p>
+<div class="backlinks">反向链接 · 2</div>
+<button data-page="morning">西湖的清晨</button><button data-page="route">湖畔半日路线</button>
+</article>
+</div>
+<aside id="answers" aria-label="预设问答示例">
+<div class="askTitle"><svg><use href="#spark"/></svg>问这个空间<button aria-label="关闭问答" class="close">×</button></div>
+<div class="conversation" aria-live="polite">
+<div class="question"></div>
+<div class="answer"></div>
+</div>
+<div class="more"><small>试试其他问题</small><div id="questions"></div></div>
+</aside>
+</div>
+</div>
+<div class="hint"><span>互动示例</span> 切换笔记，勾选清单，或点击回答中的引用查看原文。</div>
+</section>
+<section id="faq">
+<div><h2>常见问题</h2><a href="https://github.com/zmzai-cloud/zheye/issues">在 GitHub 提问 <svg><use href="#arrow"/></svg></a></div>
+<div>
+<details open><summary>我的笔记存在哪里？</summary><p>每个空间对应电脑上的一个文件夹，每篇笔记都是普通的 .md 文件。你可以直接复制、备份，也可以用其他 Markdown 编辑器打开。</p></details>
+<details><summary>不登录、没网络时能用吗？</summary><p>可以。写作、阅读和整理笔记都能离线完成。默认只在本机保存。需要同步时，登录后在「同步管理」选择要发送到 ZMZAI Memory 的页面。</p></details>
+<details><summary>使用 AI 时，哪些内容会发送给模型？</summary><p>空间问答会把问题和相关笔记片段交给模型。折页优先使用本机 ZMZAI Code 配置的模型，无需登录折页，模型服务可能在远端。本机 Code 不可用时，可以登录并选择远程记忆库。上方演示使用预设回答，不会调用模型。</p></details>
+<details><summary>折页免费吗？</summary><p>桌面应用免费，源代码使用 <a href="https://github.com/zmzai-cloud/zheye/blob/main/LICENSE">MIT 许可</a>。使用 AI 时，模型服务商可能按你的套餐或用量收费。</p></details>
+</div>
 </section>
 <section id="download">
-<img width="76" height="76" src="zheye.svg" alt="">
-<h2>建立你的第一个知识库</h2>
-<p>无需登录，离线也能写作。同步哪些页面，由你决定。</p>
+<img src="zheye.svg" alt="" width="74" height="74">
+<h2>下载折页</h2>
+<p>打开就能试用杭州旅行示例，无需注册。</p>
 <div class="actions">
-<a class="primary" href="/downloads/0.1.0/Zheye-0.1.0-macOS-arm64.dmg">macOS · Apple Silicon ↓</a>
-<a class="secondary" href="/downloads/0.1.0/Zheye-0.1.0-Windows-x64-Setup.exe">Windows · x64 ↓</a>
+<a class="primary" href="/downloads/0.1.0/Zheye-0.1.0-macOS-arm64.dmg"><svg><use href="#apple"/></svg>macOS <small>Apple Silicon</small></a>
+<a class="primary" href="/downloads/0.1.0/Zheye-0.1.0-Windows-x64-Setup.exe"><svg><use href="#win"/></svg>Windows <small>x64</small></a>
 </div>
-<small>v0.1.0　Mac 版未公证，Windows 版未签名。<a href="https://github.com/zmzai-cloud/zheye/releases/tag/v0.1.0">发布说明 ↗</a>　<a href="/downloads/0.1.0/SHA256SUMS.txt">SHA-256</a></small>
+<small>Mac 版未公证，Windows 版未签名，安装时系统可能提示风险。</small>
+<div class="release"><a href="https://github.com/zmzai-cloud/zheye/releases/tag/v0.1.0">v0.1.0 发布说明</a><a href="/downloads/0.1.0/SHA256SUMS.txt">SHA-256 校验</a></div>
 </section>
 </main>
-<footer><span>折页　/　ZMZAI</span><a href="https://github.com/zmzai-cloud/zheye/blob/main/LICENSE">MIT License ↗</a></footer>
-<dialog aria-label="折页宣传片"><button id="close" aria-label="关闭短片">×</button>
+<footer><span>折页　/　ZMZAI</span><a href="https://github.com/zmzai-cloud/zheye">GitHub ↗</a><a href="https://github.com/zmzai-cloud/zheye/blob/main/LICENSE">MIT License ↗</a></footer>
+<dialog aria-label="折页宣传片"><button aria-label="关闭短片">×</button>
 <video controls playsinline preload="none" src="zheye.mp4?v=2" aria-label="杭州旅行示例，展示写作、双向链接与空间问答，配乐无旁白"></video></dialog>
-<script>
-const dialog=document.querySelector('dialog'),video=document.querySelector('video')
-document.querySelector('#play').onclick=()=>{dialog.showModal();video.play().catch(()=>{})}
-document.querySelector('#close').onclick=()=>dialog.close()
-dialog.onclick=e=>{if(e.target===dialog)dialog.close()}
-dialog.onclose=()=>video.pause()
-const tour=[
- ['西湖的清晨图文笔记',document.querySelector('#caption').textContent],
- ['出行清单与双向链接','输入 [[出行清单]]，就能从游记跳到清单。在清单底部，还能看到哪些页面引用了它。'],
- ['带有两处引用的空间问答示例','问「在杭州只有一个早晨，怎么安排？」AI 会参考路线和清单作答。点击 [1] 就能核对原文。']
-]
-const tabs=document.querySelectorAll('.tabs button')
-tabs.forEach((button,i)=>button.onclick=()=>{
- tabs.forEach(t=>t.setAttribute('aria-pressed',String(t===button)))
- const shot=document.querySelector('#screen')
- shot.src=button.dataset.img+'.jpg'
- shot.alt=tour[i][0]
- document.querySelector('#caption').textContent=tour[i][1]
-})
-</script>
-</body></html>
+</body>
+</html>

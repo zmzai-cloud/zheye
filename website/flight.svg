@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 460" fill="none">
+<defs>
+ <linearGradient id="a" x2=".4" y2="1"><stop stop-color="#eeeaff"/><stop offset="1" stop-color="#9580fa"/></linearGradient>
+ <linearGradient id="b" x1=".8" x2=".15" y2="1"><stop stop-color="#bca9ff"/><stop offset="1" stop-color="#623bda"/></linearGradient>
+ <linearGradient id="c" x2=".5" y2="1"><stop stop-color="#fff5e7"/><stop offset="1" stop-color="#ff9161"/></linearGradient>
+ <linearGradient id="d" x2=".2" y2="1"><stop stop-color="#ffab79"/><stop offset="1" stop-color="#fa5a57"/></linearGradient>
+ <filter id="grain"><feTurbulence baseFrequency=".8" numOctaves="3" stitchTiles="stitch"/></filter>
+ <path id="star" d="M0 -12Q1 -1 10 0Q1 1 0 12Q-1 1 -10 0Q-1 -1 0 -12Z"/>
+</defs>
+<g stroke-width="1.6" stroke-dasharray="5 7" stroke-linecap="round">
+ <path d="M-22 307C62 206 154 302 103 335C62 362 57 245 161 226" stroke="#b6a2f3"/>
+ <path d="M1490 286C1350 450 1115 358 1186 291C1244 236 1297 377 1089 352C1028 345 1038 262 1187 213" stroke="#f1b196"/>
+</g>
+<g transform="translate(104 85) scale(.92) rotate(-9 90 80)">
+ <path fill="url(#b)" d="M100 127L65 42 130 100Z"/>
+ <path fill="url(#a)" d="M98 133L-4 88 75 105Z"/>
+ <path fill="#7254d9" d="M75 105L116 120 98 133Z"/>
+ <path fill="url(#a)" d="M87 111L57 2 130 91Z"/>
+ <path fill="url(#b)" d="M57 2L104 109 87 111Z"/>
+ <path fill="#6840cc" d="M87 111L130 91 108 143Z"/>
+ <path fill="url(#a)" d="M108 143L130 91 183 58Z"/>
+ <path fill="url(#b)" d="M108 143L183 58 144 117Z"/>
+ <path fill="#9070ed" d="M183 58L205 87 173 73Z"/>
+ <path fill="url(#a)" d="M87 111L108 143 75 105Z"/>
+ <path d="M57 2L130 91 183 58" stroke="#fff" stroke-opacity=".7"/>
+</g>
+<g transform="translate(1160 112) scale(.93) rotate(-10 90 70)">
+ <path fill="url(#c)" d="M0 48L190 10 65 86Z"/>
+ <path fill="#eb5747" d="M65 86L190 10 76 135Z"/>
+ <path fill="#c13a47" d="M76 135L91 94 190 10Z"/>
+ <path fill="url(#d)" d="M91 94L190 10 141 138Z"/>
+ <path d="M0 48L190 10 91 94" stroke="#fff" stroke-opacity=".6"/>
+</g>
+<use href="#star" x="303" y="75" fill="#ffc17d"/><use href="#star" x="295" y="286" fill="#9678ff"/>
+<use href="#star" x="1140" y="70" fill="#a58bff"/><use href="#star" x="1347" y="211" fill="#fa9b7b"/>
+<circle cx="139" cy="106" r="3" fill="#d9caff"/><circle cx="335" cy="319" r="3" fill="#ffb28c"/><circle cx="1156" cy="96" r="3" fill="#ffc792"/>
+</svg>
