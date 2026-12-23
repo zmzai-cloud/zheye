@@ -1,0 +1,135 @@
+/**
+ * A tiny non-reactive bridge between the React shell and the active Tiptap
+ * editor instance. The store needs to flush the latest editor content on page
+ * switches / app blur, and outline items need to scroll the editor.
+ */
+import type { MindMapNode } from "./mindmap";
+
+let getMarkdownFn: (() => string) | null = null;
+let scrollToHeadingFn: ((pos: number) => void) | null = null;
+let getBlockSnippetFn: (() => string | null) | null = null;
+let replaceInPageFn: ((query: string, replacement: string, all: boolean) => number) | null = null;
+let getSelectionFn: (() => EditorSelectionInfo | null) | null = null;
+let applyAiResultFn:
+  | ((
+      from: number | null,
+      to: number | null,
+      text: string,
+      mode: "replace" | "insertBelow",
+      expected: string,
+    ) => boolean)
+  | null = null;
+let applyAgentWriteFn:
+  | ((content: string, mode: "overwrite" | "append") => boolean)
+  | null = null;
+let getDocumentTreeFn: (() => MindMapNode) | null = null;
+let getEditorJsonFn: (() => unknown) | null = null;
+let insertImageFn: ((src: string, alt: string) => boolean) | null = null;
+const documentTreeListeners = new Set<() => void>();
+
+export interface EditorSelectionInfo {
+  text: string;
+  from: number;
+  to: number;
+  context: string;
+}
+
+export function setEditorBridge(bridge: {
+  getMarkdown: () => string;
+  scrollToHeading: (pos: number) => void;
+  getBlockSnippet: () => string | null;
+  replaceInPage: (query: string, replacement: string, all: boolean) => number;
+  getSelection: () => EditorSelectionInfo | null;
+  applyAiResult: (
+    from: number | null,
+    to: number | null,
+    text: string,
+    mode: "replace" | "insertBelow",
+    expected: string,
+  ) => boolean;
+  applyAgentWrite: (content: string, mode: "overwrite" | "append") => boolean;
+  getDocumentTree: () => MindMapNode;
+  getEditorJson: () => unknown;
+  insertImage: (src: string, alt: string) => boolean;
+}) {
+  getMarkdownFn = bridge.getMarkdown;
+  scrollToHeadingFn = bridge.scrollToHeading;
+  getBlockSnippetFn = bridge.getBlockSnippet;
+  replaceInPageFn = bridge.replaceInPage;
+  getSelectionFn = bridge.getSelection;
+  applyAiResultFn = bridge.applyAiResult;
+  applyAgentWriteFn = bridge.applyAgentWrite;
+  getDocumentTreeFn = bridge.getDocumentTree;
+  getEditorJsonFn = bridge.getEditorJson;
+  insertImageFn = bridge.insertImage;
+}
+
+export function clearEditorBridge() {
+  getMarkdownFn = null;
+  scrollToHeadingFn = null;
+  getBlockSnippetFn = null;
+  replaceInPageFn = null;
+  getSelectionFn = null;
+  applyAiResultFn = null;
+  applyAgentWriteFn = null;
+  getDocumentTreeFn = null;
+  getEditorJsonFn = null;
+  insertImageFn = null;
+}
+
+export function getEditorMarkdown(): string | null {
+  return getMarkdownFn ? getMarkdownFn() : null;
+}
+
+export function scrollToHeading(pos: number) {
+  scrollToHeadingFn?.(pos);
+}
+
+export function getCurrentBlockSnippet(): string | null {
+  return getBlockSnippetFn ? getBlockSnippetFn() : null;
+}
+
+export function replaceInPage(query: string, replacement: string, all: boolean): number {
+  return replaceInPageFn ? replaceInPageFn(query, replacement, all) : 0;
+}
+
+export function getEditorSelection(): EditorSelectionInfo | null {
+  return getSelectionFn ? getSelectionFn() : null;
+}
+
+export function applyAiResultToEditor(
+  from: number | null,
+  to: number | null,
+  text: string,
+  mode: "replace" | "insertBelow",
+  expected: string,
+): boolean {
+  return applyAiResultFn ? applyAiResultFn(from, to, text, mode, expected) : false;
+}
+
+export function applyAgentWrite(content: string, mode: "overwrite" | "append"): boolean {
+  return applyAgentWriteFn ? applyAgentWriteFn(content, mode) : false;
+}
+
+export function getDocumentTree(): MindMapNode | null {
+  return getDocumentTreeFn ? getDocumentTreeFn() : null;
+}
+
+export function subscribeDocumentTree(listener: () => void): () => void {
+  documentTreeListeners.add(listener);
+  return () => {
+    documentTreeListeners.delete(listener);
+  };
+}
+
+export function emitDocumentTreeChange() {
+  documentTreeListeners.forEach((listener) => listener());
+}
+
+export function getEditorJson(): unknown | null {
+  return getEditorJsonFn ? getEditorJsonFn() : null;
+}
+
+export function insertImageToEditor(src: string, alt: string): boolean {
+  return insertImageFn ? insertImageFn(src, alt) : false;
+}

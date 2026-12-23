@@ -1,0 +1,13 @@
+{
+  "identifier": "cloud.zmzai.zheye",
+  "app": {
+    "windows": [{
+      "label": "main", "title": "折页", "width": 1280, "height": 820,
+      "minWidth": 900, "minHeight": 600, "dragDropEnabled": false
+    }]
+  },
+  "bundle": {
+    "targets": ["nsis"],
+    "windows": { "nsis": { "languages": ["SimpChinese", "English"], "displayLanguageSelector": true } }
+  }
+}

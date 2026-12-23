@@ -1,0 +1,77 @@
+import { ArrowRight, Check, Compass, FolderOpen, X } from "lucide-react";
+import { ipc } from "../lib/ipc";
+import { useAppStore } from "../store/app";
+
+export function TravelGuide() {
+  const guide = useAppStore((s) => s.prefs.guide);
+  const spaceId = useAppStore((s) => s.activeSpaceId);
+  const page = useAppStore((s) => s.page);
+  const hasList = useAppStore((s) => s.tree.some((item) => item.path === "出行清单.md"));
+  const aiOpen = useAppStore((s) => s.aiOpen);
+  const canAsk = useAppStore((s) => s.localAi?.available || s.auth?.loggedIn);
+  const focus = useAppStore((s) => s.focusMode);
+  const updatePrefs = useAppStore((s) => s.updatePrefs);
+  const openPage = useAppStore((s) => s.openPage);
+  const toggleAi = useAppStore((s) => s.toggleAi);
+  const toast = useAppStore((s) => s.toast);
+  if (!guide?.step || guide.spaceId !== spaceId || !page || focus) return null;
+
+  const onList = page.path === "出行清单.md";
+  const checked = onList && /^\s*[-*+] \[x\]/im.test(page.content);
+  const step = guide.step;
+  const go = (next: number) => updatePrefs({ guide: { ...guide, step: next } });
+  const finish = () => {
+    go(0);
+    toast("按 ⌘K 搜索「新手引导」可以再看一次", "info");
+  };
+  const showFile = () => {
+    void ipc.vaultReveal(spaceId, page.path).catch(() => toast("暂时无法在访达中显示文件", "error"));
+  };
+  const showList = async () => {
+    if (hasList && !onList) await openPage("出行清单.md");
+    const current = useAppStore.getState();
+    if (current.activeSpaceId !== spaceId || current.prefs.guide?.step !== step) return;
+    if (hasList && current.page?.path !== "出行清单.md") return;
+    go(hasList ? 2 : 3);
+  };
+
+  let title = "从西湖开始，认识折页";
+  let hint = "左侧是这个空间的笔记。每一页都是本机的 Markdown 文件，点文件夹可在访达中查看。";
+  let action = hasList ? "打开出行清单" : "试试 AI";
+  let advance: () => void = showList;
+  if (step === 2) {
+    title = checked ? "清单已更新" : "试着勾选一件行李";
+    hint = checked ? "折页会自动保存。再点一次复选框，就能取消勾选。" : "点击清单里的方框，或按回车添加自己的物品。";
+    if (!hasList) {
+      title = "写下自己的旅行计划";
+      hint = "在正文中输入 / 可以插入待办清单。";
+    }
+    action = onList || !hasList ? "下一步" : "回到清单";
+    advance = onList || !hasList ? () => go(3) : showList;
+  } else if (step === 3) {
+    title = "把几篇手记串成一条路线";
+    hint = aiOpen ? "选择杭州半日游问题试一试，点回答中的编号回到原文。" : "打开「问这个空间」，可以根据手记规划半日游。";
+    if (aiOpen && !canAsk) hint = "连接 ZMZAI Code 后即可提问。也可以先完成引导，继续写笔记。";
+    action = aiOpen ? "完成引导" : "打开问答";
+    advance = aiOpen ? finish : () => toggleAi(true);
+  }
+
+  return (
+    <section className="travel-guide" aria-label="新手引导">
+      <span className="guide-progress"><Compass size={16} />{step} / 3</span>
+      <div className="guide-copy" aria-live="polite">
+        <strong>{title}</strong>
+        <span>{hint}</span>
+      </div>
+      {step === 1 && (
+        <button type="button" className="guide-folder" onClick={showFile} title="在访达中显示当前文件" aria-label="在访达中显示当前文件">
+          <FolderOpen size={15} />
+        </button>
+      )}
+      <button type="button" className="guide-next" onClick={advance}>
+        {action}{step === 3 && aiOpen ? <Check size={14} /> : <ArrowRight size={14} />}
+      </button>
+      <button type="button" className="guide-close" aria-label="跳过引导" title="跳过引导" onClick={finish}><X size={15} /></button>
+    </section>
+  );
+}

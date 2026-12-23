@@ -1,0 +1,352 @@
+import { useEffect } from "react";
+
+import { CommandPalette } from "./components/CommandPalette";
+import { ContentArea } from "./components/ContentArea";
+import { DialogLayer } from "./components/DialogLayer";
+import {
+  HistoryDialog,
+  LibraryDialog,
+  PageCustomizeDialog,
+  SettingsDialog,
+  ShortcutsDialog,
+} from "./components/M3Dialogs";
+import { GlobalReplaceDialog, TemplatesDialog } from "./components/M4Dialogs";
+import { MindMapDialog } from "./components/MindMapDialog";
+import { WhiteboardEditor } from "./components/WhiteboardEditor";
+import { AiWriteDialog } from "./components/AiWriteDialog";
+import { applyStyleConfig } from "./lib/style";
+import { handleAgentRequest } from "./lib/agentBridge";
+import {
+  ipc,
+  isTauri,
+  mockOnStyleChanged,
+  onAgentRequest,
+  onStyleChanged,
+} from "./lib/ipc";
+import {
+  SHORTCUT_ACTIONS,
+  matchesBinding,
+  resolvedBindings,
+  type ShortcutActionId,
+} from "./lib/shortcuts";
+import type { StylePayload } from "./lib/types";
+import { Sidebar } from "./components/Sidebar";
+import { Toasts } from "./components/Toasts";
+import { Welcome } from "./components/Welcome";
+import { useAppStore } from "./store/app";
+
+let initStarted = false;
+
+type StoreState = ReturnType<typeof useAppStore.getState>;
+
+function runShortcutAction(actionId: ShortcutActionId, store: StoreState): boolean {
+  switch (actionId) {
+    case "palette":
+      store.setPaletteOpen(!store.paletteOpen);
+      return true;
+    case "settings":
+      store.setSettingsOpen(!store.settingsOpen);
+      return true;
+    case "shortcutsHelp":
+      store.setShortcutsOpen(!store.shortcutsOpen);
+      return true;
+    case "globalReplace":
+      store.setGlobalReplaceOpen(true);
+      return true;
+    case "newPage":
+      void store.newPage();
+      return true;
+    case "newFolder":
+      store.newFolder();
+      return true;
+    case "toggleSidebar":
+      store.toggleSidebar();
+      return true;
+    case "save":
+      void store.flushSave();
+      return true;
+    case "back":
+      void store.goBack();
+      return true;
+    case "forward":
+      void store.goForward();
+      return true;
+    case "outline":
+      store.setOutlineOpen(!store.outlineOpen);
+      return true;
+    case "pageWidth":
+      store.cyclePageWidth();
+      return true;
+    case "find":
+      if (!store.page) return false;
+      useAppStore.setState({ findSeed: "" });
+      store.setFindOpen(true);
+      return true;
+    case "sourceMode":
+      if (!store.page) return false;
+      store.toggleSourceMode();
+      return true;
+    case "focusMode":
+      store.toggleFocusMode();
+      return true;
+    case "bookmark":
+      void store.toggleBookmark();
+      return true;
+    case "ai":
+      store.toggleAi();
+      return true;
+    case "prevSpace": {
+      const index = store.spaces.findIndex((space) => space.id === store.activeSpaceId);
+      if (index > 0) void store.switchSpace(store.spaces[index - 1].id);
+      return true;
+    }
+    case "nextSpace": {
+      const index = store.spaces.findIndex((space) => space.id === store.activeSpaceId);
+      if (index >= 0 && index < store.spaces.length - 1) {
+        void store.switchSpace(store.spaces[index + 1].id);
+      }
+      return true;
+    }
+    case "todayNote":
+      void store.openTodayNote();
+      return true;
+  }
+}
+
+function useGlobalShortcuts() {
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      const store = useAppStore.getState();
+      if (store.aiWrite || document.documentElement.dataset.capturingShortcut === "1") return;
+      if (event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey) {
+        if (event.code === "Equal") {
+          event.preventDefault();
+          void store.addPane();
+          return;
+        }
+        if (event.code === "Minus") {
+          event.preventDefault();
+          if (store.activePaneId) void store.closePane(store.activePaneId);
+          return;
+        }
+        if (event.code === "Tab") {
+          event.preventDefault();
+          void store.focusNextPane();
+          return;
+        }
+        if (/^Digit[1-4]$/.test(event.code)) {
+          const target = store.panes[Number(event.code.slice(5)) - 1];
+          if (target) {
+            event.preventDefault();
+            void store.activatePane(target.id);
+          }
+          return;
+        }
+      }
+      const shortcuts = store.prefs.shortcuts ?? {};
+      for (const action of SHORTCUT_ACTIONS) {
+        const bindings = resolvedBindings(action, shortcuts);
+        if (!bindings.some((binding) => matchesBinding(event, binding))) continue;
+        if (runShortcutAction(action.id, store)) {
+          event.preventDefault();
+          return;
+        }
+      }
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey) {
+        const digit = /^Digit([1-9])$/.exec(event.code);
+        if (digit) {
+          const target = store.spaces[Number(digit[1]) - 1];
+          if (target) {
+            event.preventDefault();
+            void store.switchSpace(target.id);
+          }
+        }
+      }
+    };
+    window.addEventListener("keydown", handler, true);
+    return () => window.removeEventListener("keydown", handler, true);
+  }, []);
+}
+
+function useStyleOverrides() {
+  const ready = useAppStore((state) => state.ready);
+  useEffect(() => {
+    if (!ready) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const handlePayload = (payload: StylePayload) => {
+      if (disposed || payload.error) return;
+      applyStyleConfig(payload.style, useAppStore.getState().prefs);
+    };
+    void ipc
+      .styleGet()
+      .then(handlePayload)
+      .catch(() => {});
+    if (isTauri()) {
+      void onStyleChanged(handlePayload).then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      });
+    } else {
+      unlisten = mockOnStyleChanged(handlePayload);
+    }
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [ready]);
+}
+
+function useAgentBridge() {
+  useEffect(() => {
+    if (!isTauri()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void onAgentRequest((payload) => {
+      void handleAgentRequest(payload);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+}
+
+function useSaveOnLeave() {
+  useEffect(() => {
+    const flush = () => {
+      void useAppStore.getState().flushSave();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    window.addEventListener("blur", flush);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("blur", flush);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+}
+
+export default function App() {
+  const ready = useAppStore((s) => s.ready);
+  const bootError = useAppStore((s) => s.bootError);
+  const spaces = useAppStore((s) => s.spaces);
+  const activeSpaceId = useAppStore((s) => s.activeSpaceId);
+  const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
+  const focusMode = useAppStore((s) => s.focusMode);
+
+  useEffect(() => {
+    if (initStarted) return;
+    initStarted = true;
+    void useAppStore.getState().init();
+  }, []);
+  useGlobalShortcuts();
+  useSaveOnLeave();
+  useStyleOverrides();
+  useAgentBridge();
+
+  useEffect(() => {
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!media) return;
+    const onChange = () => useAppStore.getState().refreshSpaceTheme();
+    media.addEventListener?.("change", onChange);
+    return () => media.removeEventListener?.("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    if (!focusMode) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.metaKey || event.ctrlKey || event.altKey) return;
+      const store = useAppStore.getState();
+      if (
+        store.aiWrite ||
+        store.paletteOpen ||
+        store.settingsOpen ||
+        store.libraryOpen ||
+        store.historyOpen ||
+        store.findOpen ||
+        store.prompt ||
+        store.confirm ||
+        store.menu
+      ) {
+        return;
+      }
+      event.preventDefault();
+      store.toggleFocusMode();
+      store.toast("已退出专注模式", "info");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [focusMode]);
+
+  useEffect(() => {
+    if (!ready) return;
+    const onBeforeUnload = () => {
+      void useAppStore.getState().flushSave();
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [ready]);
+
+  if (!ready) {
+    return (
+      <div className="app-boot">
+        <div className="boot-mark" />
+        <h1>折页</h1>
+        <p>正在打开…</p>
+      </div>
+    );
+  }
+
+  if (bootError) {
+    return (
+      <div className="app-boot app-boot-error">
+        <h1>折页无法启动</h1>
+        <p>{bootError}</p>
+      </div>
+    );
+  }
+
+  if (spaces.length === 0) {
+    return (
+      <div className="app-shell app-shell-welcome">
+        <Welcome />
+        <Toasts />
+      </div>
+    );
+  }
+
+  return (
+    <div className={`app-shell${focusMode ? " is-focus-mode" : ""}`}>
+      <a className="skip-link" href="#editor-scroll">
+        跳到正文
+      </a>
+      {!sidebarCollapsed && !focusMode && <Sidebar />}
+      <main
+        key={activeSpaceId ?? "no-space"}
+        className={`main-area${sidebarCollapsed ? " is-sidebar-collapsed" : ""}`}
+      >
+        <ContentArea />
+      </main>
+      <CommandPalette />
+      <DialogLayer />
+      <HistoryDialog />
+      <LibraryDialog />
+      <SettingsDialog />
+      <ShortcutsDialog />
+      <GlobalReplaceDialog />
+      <TemplatesDialog />
+      <MindMapDialog />
+      <WhiteboardEditor />
+      <AiWriteDialog />
+      <PageCustomizeDialog />
+      <div className="grain-overlay" aria-hidden="true" />
+      <Toasts />
+    </div>
+  );
+}

@@ -1,0 +1,13 @@
+node_modules
+dist
+.DS_Store
+target
+src-tauri/gen
+*.log
+.vite
+coverage
+
+.cargo-home
+
+.devhome
+screenshots
