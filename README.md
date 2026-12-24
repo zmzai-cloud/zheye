@@ -8,9 +8,11 @@
 
 想再看一次？在任意空间打开「外观与设置」或账号菜单，选择「重新开始新手引导」，也可在命令栏搜索「用户指引」。引导会保留示例中的编辑和勾选记录。
 
-- **写作**　支持块编辑、源码、分屏、模板、版本历史和导出。基础编辑离线可用。
+- **写作**　支持块编辑、源码、分屏、模板、版本历史和导出。基础编辑离线可用。在正文段落开头输入 `/` 打开插入菜单，输入 `/网页` 嵌入白板、`/wiki` 插入双链或 `/html` 编写可预览的 HTML。
+- **图表与白板**　在正文输入 `/白板` 开始绘制，双击白板继续编辑，修改自动保存。通过「图表与白板」选择图表模板，也可以在白板中导入 Mermaid 流程图或时序图。
 - **问答**　优先通过本机 ZMZAI Code 调用已配置的模型。问题和检索到的片段会发送给该模型，模型可能运行在远端。回答中的编号可以定位原文。
 - **AI 写作**　选中文字后改写、翻译或总结，预览后再替换或插入。
+- **导入与 AI 整理**　把 Markdown / TXT / PDF / DOCX 或链接导入为当前空间的普通页面，并保留原件与来源；选中页面或当前页后，用一句话让 AI 整理成新页面或导出 HTML，不覆盖已有笔记。
 - **同步**　默认只保存在本机。登录后进入「同步管理」，手动选择要发往 ZMZAI Memory 的页面。云端移除需主动勾选。远程问答需要已同步的记忆库。
 
 ## 开发
@@ -33,7 +35,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-浏览器预览使用模拟数据。运行 `pnpm exec playwright install chromium`，启动 `pnpm dev` 后在另一个终端运行 `node scripts/smoke-ui.mjs`。
+浏览器预览使用模拟数据。运行 `pnpm exec playwright install chromium`，启动 `pnpm dev` 后在另一个终端运行 `node scripts/smoke-ui.mjs`。冒烟会自动识别本机 `localhost` / `127.0.0.1` 与可用的 Playwright Chromium（`TOME_UI_URL`、`CHROME_PATH` 可覆盖）。插入菜单专项检查用 `node scripts/smoke-slash.mjs`，视觉检查用 `node scripts/visual-audit.mjs`，大文档与大量页面性能检查用 `node scripts/perf-ui.mjs`。
 
 ## 打包
 

@@ -11,6 +11,19 @@ export function Toasts() {
       {toasts.map((toast) => (
         <div key={toast.id} className={`toast toast-${toast.tone}`}>
           <span>{toast.message}</span>
+          {toast.action && (
+            <button
+              type="button"
+              className="toast-action"
+              onClick={() => {
+                const action = toast.action;
+                dismiss(toast.id);
+                action?.run();
+              }}
+            >
+              {toast.action.label}
+            </button>
+          )}
           <button type="button" className="toast-close" onClick={() => dismiss(toast.id)}>
             <X size={13} />
           </button>

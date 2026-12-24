@@ -544,7 +544,12 @@ pub fn create_page(
     title: Option<&str>,
 ) -> Result<PageContent> {
     let root = canonical_root(root)?;
-    let parent = resolve_parent_dir(&root, parent_rel.unwrap_or(""))?;
+    let parent_norm = parent_rel
+        .filter(|path| !path.is_empty())
+        .map(normalize_rel)
+        .transpose()?
+        .unwrap_or_default();
+    let parent = resolve_parent_dir(&root, &parent_norm)?;
     let raw_title = title.map(str::trim).filter(|s| !s.is_empty());
     let title_text = raw_title
         .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -556,10 +561,6 @@ pub fn create_page(
     let abs = parent.join(&file_name);
     atomic_write(&abs, content.as_bytes())?;
 
-    let parent_norm = parent_rel
-        .map(normalize_rel)
-        .transpose()?
-        .unwrap_or_default();
     let rel = if parent_norm.is_empty() {
         file_name
     } else {
@@ -580,17 +581,18 @@ pub fn create_page(
 
 pub fn create_folder(root: &Path, parent_rel: Option<&str>, name: &str) -> Result<String> {
     let root = canonical_root(root)?;
-    let parent = resolve_parent_dir(&root, parent_rel.unwrap_or(""))?;
+    let parent_norm = parent_rel
+        .filter(|path| !path.is_empty())
+        .map(normalize_rel)
+        .transpose()?
+        .unwrap_or_default();
+    let parent = resolve_parent_dir(&root, &parent_norm)?;
     let clean = validate_single_name(name)?;
     let target = parent.join(&clean);
     if target.exists() {
         return Err(ZheyeError::AlreadyExists(clean));
     }
     fs::create_dir(&target)?;
-    let parent_norm = parent_rel
-        .map(normalize_rel)
-        .transpose()?
-        .unwrap_or_default();
     Ok(if parent_norm.is_empty() {
         clean
     } else {

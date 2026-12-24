@@ -3,6 +3,7 @@ import { AlertTriangle, Check, FileText, Replace, Save, X } from "lucide-react";
 
 import { useT } from "../lib/i18n";
 import { ipc } from "../lib/ipc";
+import { isImeComposing } from "../lib/keyboard";
 import type { ReplaceOutcome, ReplacePlan } from "../lib/types";
 import { useAppStore } from "../store/app";
 
@@ -352,6 +353,7 @@ export function TemplatesDialog() {
                     placeholder={t("留空则命名为「未命名」")}
                     onChange={(event) => setTitle(event.target.value)}
                     onKeyDown={(event) => {
+                      if (isImeComposing(event)) return;
                       if (event.key === "Enter") {
                         event.preventDefault();
                         void create();
@@ -386,6 +388,7 @@ export function TemplatesDialog() {
               placeholder={t("模板名称，如 会议记录")}
               onChange={(event) => setSaveName(event.target.value)}
               onKeyDown={(event) => {
+                if (isImeComposing(event)) return;
                 if (event.key === "Enter") {
                   event.preventDefault();
                   void save();

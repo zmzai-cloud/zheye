@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { useAppStore, type ConfirmState, type PromptState } from "../store/app";
+import { isImeComposing } from "../lib/keyboard";
 
 function PromptDialog({ prompt }: { prompt: PromptState }) {
   const closePrompt = useAppStore((s) => s.closePrompt);
@@ -42,6 +43,7 @@ function PromptDialog({ prompt }: { prompt: PromptState }) {
           spellCheck={false}
           onChange={(event) => setValue(event.target.value)}
           onKeyDown={(event) => {
+            if (isImeComposing(event)) return;
             if (event.key === "Enter") {
               event.preventDefault();
               submit();
@@ -75,26 +77,36 @@ function ConfirmDialog({ confirm }: { confirm: ConfirmState }) {
   }, [confirm]);
 
   useEffect(() => {
+    const cancel = () => {
+      const onCancel = confirm.onCancel;
+      closeConfirm();
+      void onCancel?.();
+    };
     const handler = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        closeConfirm();
+        cancel();
       }
     };
     window.addEventListener("keydown", handler, true);
     return () => window.removeEventListener("keydown", handler, true);
-  }, [closeConfirm]);
+  }, [closeConfirm, confirm]);
 
   const submit = () => {
     closeConfirm();
     void confirm.onConfirm();
+  };
+  const cancel = () => {
+    const onCancel = confirm.onCancel;
+    closeConfirm();
+    void onCancel?.();
   };
 
   return (
     <div
       className="modal-backdrop"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) closeConfirm();
+        if (event.target === event.currentTarget) cancel();
       }}
     >
       <div className="modal-card" role="alertdialog" aria-modal="true" aria-label={confirm.title}>
@@ -105,7 +117,7 @@ function ConfirmDialog({ confirm }: { confirm: ConfirmState }) {
             ref={cancelRef}
             type="button"
             className="btn btn-ghost"
-            onClick={closeConfirm}
+            onClick={cancel}
           >
             取消
           </button>

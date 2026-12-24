@@ -1,25 +1,43 @@
 import { AccountButton } from "./AccountButton";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  ChevronDown,
   ChevronRight,
   FilePlus2,
   FileText,
+  FileUp,
   Folder,
   FolderPlus,
   MoreHorizontal,
-  PanelLeftClose,
+  PanelLeft,
   Pin,
   Plus,
   Search,
 } from "lucide-react";
 
+import { reducedMotion, settle } from "../lib/motion";
 import { ipc, pickFolder } from "../lib/ipc";
 import { displayName } from "../lib/markdown";
+import { displayShortcutFor } from "../lib/shortcuts";
 import { useT } from "../lib/i18n";
+import { isImeComposing } from "../lib/keyboard";
 import { useAppStore, type MenuItem } from "../store/app";
 import type { SpaceEntry, TreeNode } from "../lib/types";
+
+export function SidebarToggle({ collapsed = false }: { collapsed?: boolean }) {
+  const t = useT();
+  const toggleSidebar = useAppStore(s => s.toggleSidebar);
+  const shortcuts = useAppStore(s => s.prefs.shortcuts);
+  const shortcut = displayShortcutFor("toggleSidebar", shortcuts);
+  const label = collapsed ? t("展开侧栏") : t("收起侧栏");
+  return (
+    <button type="button" className={`icon-btn ${collapsed ? "sidebar-expand" : "sidebar-collapse"}`}
+      title={shortcut ? `${label} (${shortcut})` : label}
+      aria-label={label} aria-expanded={!collapsed} onClick={toggleSidebar}>
+      <PanelLeft size={18} strokeWidth={1.75} />
+    </button>
+  );
+}
 
 function SpaceIcon({ space, size = 20 }: { space: SpaceEntry; size?: number }) {
   const icon = space.icon?.trim();
@@ -168,6 +186,7 @@ function FolderPreview({
         value={query}
         onChange={(event) => setQuery(event.target.value)}
         onKeyDown={(event) => {
+          if (isImeComposing(event)) return;
           if (event.key === "Enter" && filtered[0]) {
             void openPage(filtered[0].path);
             onClose();
@@ -197,6 +216,52 @@ function FolderPreview({
       </div>
     </div>,
     document.body,
+  );
+}
+
+function FolderBranch({ open, children }: { open: boolean; children: React.ReactNode }) {
+  const [mounted, setMounted] = useState(open);
+  const branch = useRef<HTMLDivElement>(null);
+  const active = useRef<Animation | null>(null);
+  const previous = useRef(open);
+
+  useLayoutEffect(() => {
+    const element = branch.current;
+    if (!element || previous.current === open) return;
+    previous.current = open;
+    const reduced = reducedMotion();
+    if (reduced.matches) {
+      active.current?.cancel();
+      active.current = null;
+      setMounted(open);
+      return;
+    }
+    if (open) setMounted(true);
+    // Reverse the running disclosure in place on rapid clicks.
+    if (active.current) {
+      active.current.reverse();
+    } else {
+      const animation = element.animate([
+        { gridTemplateRows: "0fr", opacity: 0 },
+        { gridTemplateRows: "1fr", opacity: 1 },
+      ], { duration: 180, direction: open ? "normal" : "reverse", easing: settle, id: "folder-disclosure" });
+      active.current = animation;
+      animation.onfinish = () => {
+        if (active.current !== animation) return;
+        active.current = null;
+        setMounted(previous.current);
+      };
+    }
+    const finish = () => active.current?.finish();
+    reduced.addEventListener("change", finish);
+    return () => reduced.removeEventListener("change", finish);
+  }, [open]);
+
+  if (!open && !mounted) return null;
+  return (
+    <div className="tree-branch" ref={branch} inert={!open} role="group">
+      <div>{children}</div>
+    </div>
   );
 }
 
@@ -235,6 +300,7 @@ function TreeNodes({
   );
 
   const handleDragStart = (event: React.DragEvent, node: TreeNode) => {
+    event.currentTarget.classList.add("is-lifted");
     const paths = selectedPaths.includes(node.path)
       ? selectedPaths
       : [node.path];
@@ -328,12 +394,18 @@ function TreeNodes({
         const selected = selectedPaths.includes(node.path);
         if (node.kind === "folder") {
           const isExpanded = expanded[node.path] !== false;
+          const toggleFolder = () => {
+            // A disclosure click supersedes the pending hover preview.
+            onFolderLeave?.();
+            toggleExpanded(node.path);
+          };
           return (
             <div key={node.path} className="tree-group">
               <div
                 className={`tree-row tree-folder${selected ? " is-selected" : ""}`}
                 style={{ paddingLeft: pad }}
                 draggable
+                data-entry={node.path}
                 onDragStart={(event) => handleDragStart(event, node)}
                 onDragOver={(event) => handleDragOver(event, node)}
                 onDragEnter={handleDragEnter}
@@ -346,13 +418,13 @@ function TreeNodes({
                   if (event.target !== event.currentTarget) return;
                   if (event.key === "Enter" || event.key === " ") {
                     event.preventDefault();
-                    toggleExpanded(node.path);
+                    toggleFolder();
                   } else if (event.key === "ArrowRight") {
                     event.preventDefault();
-                    if (!isExpanded) toggleExpanded(node.path);
+                    if (!isExpanded) toggleFolder();
                   } else if (event.key === "ArrowLeft") {
                     event.preventDefault();
-                    if (isExpanded) toggleExpanded(node.path);
+                    if (isExpanded) toggleFolder();
                   }
                 }}
                 onClick={(event) => {
@@ -367,7 +439,7 @@ function TreeNodes({
                     return;
                   }
                   clearSelection();
-                  toggleExpanded(node.path);
+                  toggleFolder();
                 }}
                 onContextMenu={(event) => showMenu(event, folderMenu(node.path))}
                 role="treeitem"
@@ -375,7 +447,7 @@ function TreeNodes({
                 aria-selected={selected}
               >
                 <span className="tree-chevron">
-                  {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  <ChevronRight size={13} />
                 </span>
                 <Folder size={15} className="tree-icon" />
                 <span className="tree-label">{node.name}</span>
@@ -391,13 +463,15 @@ function TreeNodes({
                   <Plus size={14} />
                 </button>
               </div>
-              {isExpanded && node.children && node.children.length > 0 && (
-                <TreeNodes
-                  nodes={node.children}
-                  level={level + 1}
-                  onFolderEnter={onFolderEnter}
-                  onFolderLeave={onFolderLeave}
-                />
+              {node.children && node.children.length > 0 && (
+                <FolderBranch open={isExpanded}>
+                  <TreeNodes
+                    nodes={node.children}
+                    level={level + 1}
+                    onFolderEnter={onFolderEnter}
+                    onFolderLeave={onFolderLeave}
+                  />
+                </FolderBranch>
               )}
             </div>
           );
@@ -409,6 +483,7 @@ function TreeNodes({
             className={`tree-row tree-page${active ? " is-active" : ""}${selected ? " is-selected" : ""}`}
             style={{ paddingLeft: pad + 15 }}
             draggable
+            data-entry={node.path}
             onDragStart={(event) => handleDragStart(event, node)}
             onDragOver={(event) => handleDragOver(event, node)}
             onDragEnter={handleDragEnter}
@@ -441,6 +516,7 @@ function TreeNodes({
             role="treeitem"
             aria-selected={active || selected}
           >
+            {active && <span aria-hidden="true" className="tree-current" />}
             <FileText size={15} className="tree-icon" />
             <span className="tree-label">{displayName(node.name)}</span>
             <button
@@ -591,18 +667,74 @@ function FavoritesSection() {
   );
 }
 
+function useTreeMotion(tree: TreeNode[], spaceId: string | null) {
+  const root = useRef<HTMLDivElement>(null);
+  const currentPath = useAppStore((s) => s.page?.path);
+  const previousRow = useRef<HTMLElement | null>(null);
+  const offsets = useRef(new Map<string, number>());
+  const expanded = useAppStore((s) => s.expanded);
+
+  useLayoutEffect(() => {
+    const active = root.current?.querySelector<HTMLElement>(".tree-page.is-active") ?? null;
+    const previous = previousRow.current;
+    previousRow.current = active;
+    if (!active || !previous?.isConnected || previous === active || reducedMotion().matches) return;
+    const delta = previous.getBoundingClientRect().top - active.getBoundingClientRect().top;
+    if (Math.abs(delta) > 320) return;
+    active.querySelector(".tree-current")?.animate(
+      [{ transform: `translateY(${delta}px)` }, { transform: "none" }],
+      { duration: 165, easing: settle, id: "tree-selection" },
+    );
+  }, [currentPath, expanded, tree]);
+
+  useLayoutEffect(() => {
+    offsets.current.clear();
+  }, [spaceId, expanded]);
+
+  useLayoutEffect(() => {
+    const list = root.current;
+    if (!list || reducedMotion().matches) return;
+    const next = new Map<string, number>();
+    const previous = offsets.current;
+    const rows = list.querySelectorAll<HTMLElement>("[data-entry]");
+    // Avoid a layout pass over very large expanded vaults.
+    if (rows.length > 400) {
+      previous.clear();
+      return;
+    }
+    for (const row of rows) next.set(row.dataset.entry!, row.offsetTop);
+    offsets.current = next;
+    if (!previous.size) return;
+    for (const row of rows) {
+      const key = row.dataset.entry!;
+      const old = previous.get(key);
+      const delta = old === undefined ? -5 : old - next.get(key)!;
+      if (!delta || Math.abs(delta) > 200) continue;
+      row.animate([
+        { translate: `0 ${delta}px`, opacity: old === undefined ? 0 : 1 },
+        { translate: "0 0", opacity: 1 },
+      ], { duration: 175, easing: settle, id: "tree-reflow" });
+    }
+  }, [tree, expanded]);
+
+  return root;
+}
+
 export function Sidebar() {
   const t = useT();
   const spaces = useAppStore((s) => s.spaces);
   const activeSpaceId = useAppStore((s) => s.activeSpaceId);
   const tree = useAppStore((s) => s.tree);
   const sidebarWidth = useAppStore((s) => s.sidebarWidth);
+  const treeRef = useTreeMotion(tree, activeSpaceId);
   const activeSpace = spaces.find((s) => s.id === activeSpaceId) ?? null;
 
   const newPage = useAppStore((s) => s.newPage);
   const newFolder = useAppStore((s) => s.newFolder);
+  const importFiles = useAppStore((s) => s.importFiles);
+  const importLink = useAppStore((s) => s.importLink);
+  const openAiOrganize = useAppStore((s) => s.openAiOrganize);
   const setPaletteOpen = useAppStore((s) => s.setPaletteOpen);
-  const toggleSidebar = useAppStore((s) => s.toggleSidebar);
   const openMenu = useAppStore((s) => s.openMenu);
   const askText = useAppStore((s) => s.askText);
   const switchSpace = useAppStore((s) => s.switchSpace);
@@ -737,6 +869,8 @@ export function Sidebar() {
     { label: t("同步管理"), onSelect: () => setSettingsOpen(true, "sync") },
     { label: t("新建页面"), hint: "⌘N", onSelect: () => void newPage() },
     { label: t("新建文件夹"), hint: "⇧⌘N", onSelect: () => newFolder() },
+    { label: "导入文件为页面…", hint: "MD / TXT / PDF / DOCX", onSelect: () => void importFiles() },
+    { label: "保存链接为页面…", onSelect: () => importLink() },
     {
       label: "更换图标…",
       onSelect: () =>
@@ -773,14 +907,7 @@ export function Sidebar() {
           <span className="brand-mark" aria-hidden="true" />
           <span className="brand-name">折页</span>
         </div>
-        <button
-          type="button"
-          className="icon-btn sidebar-collapse"
-          title={t("收起侧栏 (⌘\\)")}
-          onClick={toggleSidebar}
-        >
-          <PanelLeftClose size={16} />
-        </button>
+        <SidebarToggle />
       </div>
 
       <div className="space-header" data-tauri-drag-region key={activeSpace.id}>
@@ -798,6 +925,14 @@ export function Sidebar() {
           <span className="space-name">{activeSpace.name}</span>
         </div>
         <div className="space-actions">
+          <button
+            type="button"
+            className="icon-btn"
+            title="导入文件为页面…"
+            onClick={() => void importFiles()}
+          >
+            <FileUp size={15} />
+          </button>
           <button
             type="button"
             className="icon-btn"
@@ -870,6 +1005,14 @@ export function Sidebar() {
             <div className="selection-actions">
               <button
                 type="button"
+                className="selection-btn"
+                title="用 AI 整理所选页面"
+                onClick={() => openAiOrganize()}
+              >
+                AI 整理
+              </button>
+              <button
+                type="button"
                 className="selection-btn is-danger"
                 title="移到最近删除"
                 onClick={() => trashSelected()}
@@ -890,7 +1033,12 @@ export function Sidebar() {
 
         <div
           className="tree"
+          ref={treeRef}
           role="tree"
+          onDragEnd={(event) => {
+            event.currentTarget.querySelectorAll(".is-lifted, .is-drop-target, .is-drop-before, .is-drop-after")
+              .forEach((row) => row.classList.remove("is-lifted", "is-drop-target", "is-drop-before", "is-drop-after"));
+          }}
           onDragOver={handleRootDragOver}
           onDrop={handleRootDrop}
         >

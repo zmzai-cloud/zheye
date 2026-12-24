@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Mark, mergeAttributes, Node } from "@tiptap/core";
+import { mergeAttributes, Node } from "@tiptap/core";
 import {
   EditorContent,
   NodeViewWrapper,
@@ -9,13 +9,14 @@ import {
 } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { Markdown } from "@tiptap/markdown";
-import { Highlight } from "@tiptap/extension-highlight";
+import { inlineMarks, serializeMarkdown } from "../lib/inlineMarks";
 import katex from "katex";
 import { ChevronDown, ChevronRight } from "lucide-react";
 
 import "katex/dist/katex.min.css";
 
 import { prepareMarkdownForEditor } from "../lib/markdown";
+import { isImeComposing } from "../lib/keyboard";
 import { useAppStore } from "../store/app";
 import { CardEmbedView } from "./CardEmbed";
 
@@ -315,7 +316,7 @@ const nestedExtensions = [
     heading: { levels: [1, 2, 3] },
     link: { openOnClick: false, autolink: true },
   }),
-  Highlight,
+  ...inlineMarks,
   Markdown,
 ];
 
@@ -355,7 +356,7 @@ function NestedMarkdownEditor({
       emitUpdate: false,
     });
     const onUpdate = () => {
-      const markdown = editor.getMarkdown();
+      const markdown = serializeMarkdown(editor);
       lastRef.current = markdown;
       onChangeRef.current(markdown);
     };
@@ -604,6 +605,7 @@ function DetailsView({ node, updateAttributes }: NodeViewProps) {
           onChange={(event) => setDraft(event.target.value)}
           onBlur={commitSummary}
           onKeyDown={(event) => {
+            if (isImeComposing(event)) return;
             if (event.key === "Enter") {
               event.preventDefault();
               event.currentTarget.blur();
@@ -724,77 +726,5 @@ export const CardEmbed = Node.create({
   },
   addNodeView() {
     return ReactNodeViewRenderer(CardEmbedView);
-  },
-} as any);
-
-export const 折页Annotation = Mark.create({
-  name: "tomeAnnotation",
-  inclusive: false,
-  addAttributes() {
-    return {
-      style: {
-        default: "yellow",
-        parseHTML: (element: HTMLElement) =>
-          element.getAttribute("data-annotation-style") || "yellow",
-        renderHTML: (attributes: Record<string, unknown>) => ({
-          "data-annotation-style": String(attributes.style ?? "yellow"),
-        }),
-      },
-      note: {
-        default: "",
-        parseHTML: (element: HTMLElement) => {
-          const raw = element.getAttribute("data-annotation-note");
-          if (!raw) return "";
-          try {
-            return decodeURIComponent(raw);
-          } catch {
-            return raw;
-          }
-        },
-        renderHTML: (attributes: Record<string, unknown>) => {
-          const note = String(attributes.note ?? "");
-          return note
-            ? {
-                "data-annotation-note": encodeURIComponent(note),
-                title: note,
-              }
-            : {};
-        },
-      },
-    };
-  },
-  parseHTML() {
-    return [{ tag: "span[data-annotation-style]" }];
-  },
-  renderHTML({ HTMLAttributes }: { HTMLAttributes: Record<string, unknown> }) {
-    const style = String(HTMLAttributes["data-annotation-style"] ?? "yellow");
-    const rawNote = HTMLAttributes["data-annotation-note"];
-    let noteText = "";
-    if (typeof rawNote === "string" && rawNote) {
-      try {
-        noteText = decodeURIComponent(rawNote);
-      } catch {
-        noteText = rawNote;
-      }
-    }
-    return [
-      "span",
-      mergeAttributes(HTMLAttributes, {
-        class: `tome-annotation annotation-${style}`,
-        ...(noteText ? { "data-annotation-note-text": noteText } : {}),
-      }),
-      0,
-    ];
-  },
-  renderMarkdown(node: any, helpers: any) {
-    const style = String(node.attrs?.style ?? "yellow");
-    const note = String(node.attrs?.note ?? "");
-    const content =
-      helpers?.renderChildren?.(node.content) ??
-      helpers?.renderChild?.(node.content?.[0], 0) ??
-      "";
-    return `<span data-annotation-style="${style}"${
-      note ? ` data-annotation-note="${encodeURIComponent(note)}"` : ""
-    }>${content}</span>`;
   },
 } as any);

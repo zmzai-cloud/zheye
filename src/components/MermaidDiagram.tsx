@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
-let mermaidInitialized = false;
+import { useDrawingTheme } from "./useDrawingTheme";
+
+let initializedTheme: string | undefined;
 let renderSeq = 0;
 
 export function MermaidDiagram({ code }: { code: string }) {
   const [svg, setSvg] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
-  const codeRef = useRef(code);
-  codeRef.current = code;
+  const theme = useDrawingTheme() === "dark" ? "dark" : "default";
 
   useEffect(() => {
     let cancelled = false;
@@ -18,16 +19,17 @@ export function MermaidDiagram({ code }: { code: string }) {
         try {
           const mod = await import("mermaid");
           const mermaid = mod.default ?? mod;
-          if (!mermaidInitialized) {
+          if (cancelled) return;
+          if (initializedTheme !== theme) {
             mermaid.initialize({
               startOnLoad: false,
               securityLevel: "strict",
-              theme: document.documentElement.dataset.spaceMode === "dark" ? "dark" : "default",
+              theme,
               themeVariables: { fontFamily: "inherit" },
             });
-            mermaidInitialized = true;
+            initializedTheme = theme;
           }
-          const source = codeRef.current.trim();
+          const source = code.trim();
           if (!source) {
             if (!cancelled) {
               setSvg("");
@@ -59,7 +61,7 @@ export function MermaidDiagram({ code }: { code: string }) {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [code]);
+  }, [code, theme]);
 
   if (loading && !svg) {
     return <div className="mermaid-placeholder">正在渲染 Mermaid 图表…</div>;

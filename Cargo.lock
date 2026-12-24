@@ -5356,12 +5356,15 @@ dependencies = [
 
 [[package]]
 name = "zheye"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
+ "block2",
  "keyring",
  "notify",
  "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "serde",
  "serde_json",
  "tauri",
@@ -5376,7 +5379,7 @@ dependencies = [
 
 [[package]]
 name = "zheye-cli"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "keyring",
  "serde",
@@ -5388,13 +5391,16 @@ dependencies = [
 
 [[package]]
 name = "zheye-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
+ "encoding_rs",
+ "flate2",
  "futures-util",
  "hex",
  "notify",
  "percent-encoding",
+ "quick-xml",
  "reqwest 0.12.28",
  "rusqlite",
  "serde",

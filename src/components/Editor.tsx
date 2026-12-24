@@ -17,10 +17,17 @@ import { Markdown } from "@tiptap/markdown";
 import Image from "@tiptap/extension-image";
 import { CodeBlock } from "@tiptap/extension-code-block";
 import { Blockquote } from "@tiptap/extension-blockquote";
-import { TaskList } from "@tiptap/extension-task-list";
 import { TaskItem } from "@tiptap/extension-task-item";
 import { TableKit } from "@tiptap/extension-table";
-import { Highlight } from "@tiptap/extension-highlight";
+import { diagramTemplates } from "./diagramTemplates";
+import { SlashMenu, filteredCommands, type SlashCommand } from "./SlashMenu";
+import { WebEmbed } from "./WebEmbed";
+import { expandWebLinks, linkParagraph, pastedFrame, webTarget } from "../lib/webEmbed";
+import { ImagePreview } from "./ImagePreview";
+import { reducedMotion, settle, trackCaret } from "../lib/motion";
+import { inlineMarks, serializeMarkdown } from "../lib/inlineMarks";
+import { TaskListWithFastMarkdown } from "../lib/fastTaskList";
+import { TableWithFastMarkdown } from "../lib/fastTable";
 import { Placeholder } from "@tiptap/extension-placeholder";
 import {
   Bold,
@@ -49,6 +56,8 @@ import {
   annotationStyleLabel,
 } from "../lib/annotations";
 import { ipc, pickImageFiles } from "../lib/ipc";
+import { imageFilesFromData, tsvToTableHtml } from "../lib/clipboard";
+import { isImeComposing } from "../lib/keyboard";
 import {
   countWords,
   displayName,
@@ -61,6 +70,8 @@ import { useAppStore, type MenuItem, type OutlineItem } from "../store/app";
 import { SourceEditor } from "./SourceEditor";
 import { MermaidDiagram } from "./MermaidDiagram";
 import { EditorMinimap } from "./EditorMinimap";
+import { boardPreview } from "./whiteboardPreview";
+import { useDrawingTheme } from "./useDrawingTheme";
 import { resolveAssetSpacePath } from "../lib/whiteboard";
 import {
   ColumnsBlock,
@@ -70,24 +81,33 @@ import {
   FootnoteRef,
   MathBlock,
   MathInline,
-  折页Annotation,
 } from "./ExtendedNodes";
 
-function ImageNodeView({ node, selected }: NodeViewProps) {
+function ImageNodeView({ node, selected, editor }: NodeViewProps) {
   const src = typeof node.attrs.src === "string" ? node.attrs.src : "";
   const alt = typeof node.attrs.alt === "string" ? node.attrs.alt : "";
   const [resolved, setResolved] = useState<string | null>(null);
+  const [preview, setPreview] = useState<HTMLImageElement | null>(null);
   const [assetTick, setAssetTick] = useState(0);
   const activeSpaceId = useAppStore((s) => s.activeSpaceId);
   const pagePath = useAppStore((s) => s.page?.path ?? null);
   const openWhiteboard = useAppStore((s) => s.openWhiteboard);
   const isWhiteboard = src.toLowerCase().endsWith(".excalidraw.svg");
+  const darkBoard = useDrawingTheme(isWhiteboard) === "dark" && isWhiteboard;
+  const boardPath = isWhiteboard && pagePath ? resolveAssetSpacePath(pagePath, src) : undefined;
+  const editBoard = (el: HTMLElement) => {
+    if (!boardPath || !editor.isEditable) return;
+    void openWhiteboard(boardPath, el.closest<HTMLElement>(".is-whiteboard") ?? undefined);
+  };
 
   useEffect(() => {
-    const onUpdated = () => setAssetTick((value) => value + 1);
+    if (!boardPath) return;
+    const onUpdated = (e: Event) => {
+      if ((e as CustomEvent).detail === boardPath) setAssetTick(value => value + 1);
+    };
     window.addEventListener("tome-asset-updated", onUpdated);
     return () => window.removeEventListener("tome-asset-updated", onUpdated);
-  }, []);
+  }, [boardPath]);
 
   useEffect(() => {
     let cancelled = false;
@@ -105,6 +125,7 @@ function ImageNodeView({ node, selected }: NodeViewProps) {
     }
     ipc
       .vaultReadAsset(activeSpaceId, pagePath, src)
+      .then(url => isWhiteboard && !cancelled ? boardPreview(url, darkBoard) : url)
       .then((url) => {
         if (!cancelled) setResolved(url);
       })
@@ -114,24 +135,44 @@ function ImageNodeView({ node, selected }: NodeViewProps) {
     return () => {
       cancelled = true;
     };
-  }, [src, activeSpaceId, pagePath, assetTick]);
+  }, [src, activeSpaceId, pagePath, assetTick, isWhiteboard, darkBoard]);
 
   return (
     <NodeViewWrapper
       className={`tome-image-node${selected ? " is-selected" : ""}${isWhiteboard ? " is-whiteboard" : ""}`}
       data-drag-handle
+      data-board-path={boardPath}
       onDoubleClick={(event: React.MouseEvent) => {
         if (!isWhiteboard || !activeSpaceId || !pagePath) return;
         event.preventDefault();
         event.stopPropagation();
-        void openWhiteboard(resolveAssetSpacePath(pagePath, src));
+        editBoard(event.currentTarget as HTMLElement);
       }}
     >
       {resolved ? (
-        <img src={resolved} alt={alt} draggable={false} />
+        <img src={resolved} alt={alt} draggable={false}
+          role="button" tabIndex={0}
+          aria-label={isWhiteboard ? "编辑手绘白板" : `放大查看${alt || "图片"}`}
+          onClick={(event) => {
+            if (!isWhiteboard && event.currentTarget.naturalWidth) setPreview(event.currentTarget);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              event.stopPropagation();
+              if (isWhiteboard) editBoard(event.currentTarget);
+              else if (event.currentTarget.naturalHeight) setPreview(event.currentTarget);
+            }
+          }}
+        />
       ) : (
         <div className="tome-image-fallback">{alt || src || "图片"}</div>
       )}
+      {isWhiteboard && editor.isEditable && (
+        <button type="button" className="wb-edit" onMouseDown={event => event.preventDefault()}
+          onClick={event => editBoard(event.currentTarget)}>编辑白板</button>
+      )}
+      {preview && <ImagePreview source={preview} onClose={() => setPreview(null)} />}
       {alt && <figcaption>{alt}</figcaption>}
     </NodeViewWrapper>
   );
@@ -173,7 +214,7 @@ function replaceEditorDocument(
   try {
     const manager = editor.markdown;
     if (!manager) throw new Error("markdown manager unavailable");
-    const json = manager.parse(markdown);
+    const json = expandWebLinks(manager.parse(markdown));
     const doc = editor.schema.nodeFromJSON(json);
     const tr = editor.state.tr.replaceWith(0, editor.state.doc.content.size, doc.content);
     if (options.history) {
@@ -197,7 +238,17 @@ function CodeBlockView({ node, updateAttributes }: NodeViewProps) {
   const language = typeof node.attrs.language === "string" ? node.attrs.language : "";
   const known = CODE_LANGUAGES.some((item) => item.value === language);
   const isMermaid = language === "mermaid";
-  const hideSource = isMermaid && !mermaidEditing;
+  const [showHtml, setShowHtml] = useState(false);
+  const htmlPreview = language === "html" && showHtml;
+  const hideSource = (isMermaid && !mermaidEditing) || htmlPreview;
+  const previewDoc = useMemo(() => {
+    if (!htmlPreview) return "";
+    const template = document.createElement("template");
+    template.innerHTML = node.textContent;
+    template.content.querySelectorAll("base,meta,script,iframe,object,embed,link,form").forEach(el => el.remove());
+    template.content.querySelectorAll("a,area").forEach(el => el.removeAttribute("href"));
+    return `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">${template.innerHTML}`;
+  }, [htmlPreview, node]);
 
   const copyCode = async () => {
     const text = node.textContent;
@@ -251,6 +302,12 @@ function CodeBlockView({ node, updateAttributes }: NodeViewProps) {
         >
           {copied ? "已复制" : "复制"}
         </button>
+        {language === "html" && (
+          <button type="button" className="code-mermaid-btn" onMouseDown={event => event.preventDefault()}
+            onClick={() => setShowHtml(value => !value)}>
+            {htmlPreview ? "编辑源码" : "预览 HTML"}
+          </button>
+        )}
         {isMermaid && (
           <button
             type="button"
@@ -262,6 +319,9 @@ function CodeBlockView({ node, updateAttributes }: NodeViewProps) {
           </button>
         )}
       </div>
+      {htmlPreview && <div contentEditable={false}>
+        <iframe className="html-preview" title="HTML 静态预览" sandbox="" referrerPolicy="no-referrer" srcDoc={previewDoc} />
+      </div>}
       {isMermaid && !mermaidEditing && (
         <div className="mermaid-preview-wrap" contentEditable={false}>
           <MermaidDiagram code={node.textContent} />
@@ -483,10 +543,11 @@ export const editorExtensions = [
     codeBlock: false,
     blockquote: false,
   }),
-  Highlight,
-  TaskList,
+  ...inlineMarks,
+  TaskListWithFastMarkdown,
   TaskItem.configure({ nested: true }),
-  TableKit.configure({ table: { resizable: true } }),
+  TableKit.configure({ table: false }),
+  TableWithFastMarkdown.configure({ resizable: true }),
   折页Image,
   折页Links,
   折页Callouts,
@@ -498,60 +559,20 @@ export const editorExtensions = [
   FootnoteDef,
   ColumnsBlock,
   CardEmbed,
+  WebEmbed,
   DetailsBlock,
-  折页Annotation,
   InkAnim,
   Placeholder.configure({ placeholder: "输入 / 插入内容" }),
   Markdown,
 ];
 
 interface SlashState {
+  commands: SlashCommand[];
+  child: number | null;
   from: number;
   to: number;
   query: string;
-  left: number;
-  top: number;
   index: number;
-}
-
-interface SlashCommand {
-  id: string;
-  label: string;
-  hint: string;
-  keywords: string;
-}
-
-const SLASH_COMMANDS: SlashCommand[] = [
-  { id: "paragraph", label: "正文", hint: "普通段落", keywords: "text paragraph p" },
-  { id: "h1", label: "标题 1", hint: "页面标题", keywords: "heading h1 title" },
-  { id: "h2", label: "标题 2", hint: "小节", keywords: "heading h2" },
-  { id: "h3", label: "标题 3", hint: "子节", keywords: "heading h3" },
-  { id: "bullet", label: "无序列表", hint: "• 列表", keywords: "bullet list ul" },
-  { id: "ordered", label: "有序列表", hint: "1. 列表", keywords: "ordered list ol number" },
-  { id: "task", label: "任务列表", hint: "勾选清单", keywords: "task todo checkbox" },
-  { id: "quote", label: "引用", hint: "引用块", keywords: "quote blockquote" },
-  { id: "callout", label: "高亮块", hint: "GitHub Alert", keywords: "callout alert note tip warning 高亮 提示 警告" },
-  { id: "formula", label: "公式", hint: "KaTeX 块级公式", keywords: "math formula katex latex 公式 block" },
-  { id: "inline-formula", label: "行内公式", hint: "KaTeX 行内公式", keywords: "math inline formula inline-formula katex latex 行内公式" },
-  { id: "footnote", label: "脚注", hint: "插入脚注引用与定义", keywords: "footnote 脚注" },
-  { id: "columns", label: "分栏", hint: "两栏并排布局", keywords: "columns column 分栏 两栏 layout" },
-  { id: "details", label: "折叠块", hint: "可折叠内容", keywords: "details collapse toggle 折叠块 折叠" },
-  { id: "code", label: "代码块", hint: "围栏代码", keywords: "code block fence" },
-  { id: "mermaid", label: "Mermaid 图", hint: "```mermaid 流程图 / 时序图", keywords: "mermaid diagram flowchart sequence 流程图 时序图 图表" },
-  { id: "table", label: "表格", hint: "3 × 3 表格", keywords: "table grid" },
-  { id: "image", label: "图片", hint: "粘贴或选择图片", keywords: "image img picture photo 图片" },
-  { id: "divider", label: "分隔线", hint: "———", keywords: "divider hr line" },
-];
-
-function filteredCommands(query: string): SlashCommand[] {
-  const q = query.trim().toLowerCase();
-  if (!q) return SLASH_COMMANDS;
-  return SLASH_COMMANDS.filter(
-    (cmd) =>
-      cmd.label.toLowerCase().includes(q) ||
-      cmd.keywords.toLowerCase().includes(q) ||
-      cmd.hint.toLowerCase().includes(q),
-  );
 }
 
 function executeSlashCommand(
@@ -561,7 +582,19 @@ function executeSlashCommand(
   to: number,
 ) {
   const chain = editor.chain().focus().deleteRange({ from, to });
+  const template = diagramTemplates.get(command.id);
+  if (template) {
+    chain.insertContent([
+      { type: "codeBlock", attrs: { language: "mermaid" }, content: [{ type: "text", text: template }] },
+      { type: "paragraph" },
+    ]).run();
+    return;
+  }
   switch (command.id) {
+    case "whiteboard":
+      chain.run();
+      void useAppStore.getState().newWhiteboard();
+      return;
     case "h1":
       chain.setHeading({ level: 1 }).run();
       break;
@@ -584,8 +617,62 @@ function executeSlashCommand(
       chain.toggleBlockquote().run();
       break;
     case "callout":
-      chain.toggleBlockquote().insertContent("[!NOTE] ").run();
+    case "tip":
+    case "important":
+    case "warning":
+    case "caution": {
+      const type = command.id === "callout" ? "NOTE" : command.id.toUpperCase();
+      chain.setBlockquote().insertContent(`[!${type}] `).run();
       break;
+    }
+    case "html":
+      chain.setCodeBlock({ language: "html" }).run();
+      break;
+    case "date":
+    case "time": {
+      const now = new Date();
+      const pad = (value: number) => String(value).padStart(2, "0");
+      chain.insertContent(command.id === "date"
+        ? `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+        : `${pad(now.getHours())}:${pad(now.getMinutes())}`).run();
+      break;
+    }
+    case "wiki":
+    case "link":
+    case "embed": {
+      chain.run();
+      const { id } = command;
+      const doc = editor.state.doc;
+      useAppStore.getState().askText({
+        title: id === "wiki" ? "插入页面双链" : id === "link" ? "插入网页链接" : "嵌入网页",
+        initial: "",
+        confirmLabel: "插入",
+        placeholder: id === "wiki" ? "页面名或相对路径" : id === "link" ? "https://" : "HTTPS 地址或 iframe 嵌入代码",
+        onSubmit: value => {
+          if (editor.isDestroyed || !editor.isEditable || editor.state.doc !== doc) return;
+          if (id === "wiki") {
+            const name = value.replace(/^\[\[|\]\]$/g, "").trim();
+            if (!name || /[\[\]\n]/.test(name)) {
+              useAppStore.getState().toast("请输入有效的页面名", "error");
+              return;
+            }
+            editor.chain().focus().insertContent({ type: "text", text: `[[${name}]]` }).run();
+            return;
+          }
+          const target = webTarget(value) ?? (id === "embed" ? pastedFrame(value) : null);
+          if (!target) {
+            useAppStore.getState().toast("请输入有效的 HTTPS 地址", "error");
+            return;
+          }
+          const { href, board } = target;
+          editor.chain().focus().insertContent(id === "link"
+            ? linkParagraph(href, href, board ? "zheye:link" : null).content!
+            : [{ type: "webEmbed", attrs: { href, label: href, title: board ? null : "zheye:embed" } },
+              { type: "paragraph" }]).run();
+        },
+      });
+      return;
+    }
     case "code":
       chain.toggleCodeBlock().run();
       break;
@@ -713,27 +800,6 @@ function imageExtensionFromMime(type: string): string | null {
     default:
       return null;
   }
-}
-
-function tsvToTableHtml(text: string): string | null {
-  const lines = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n+$/, "").split("\n");
-  if (lines.length < 2) return null;
-  const rows = lines.map((line) => line.split("\t"));
-  const cols = Math.max(...rows.map((row) => row.length));
-  if (cols < 2 || !rows[0] || rows[0].length < 2) return null;
-  const escape = (value: string) =>
-    value
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  const body = rows
-    .map(
-      (row) =>
-        `<tr>${Array.from({ length: cols }, (_, index) => `<td><p>${escape(row[index] ?? "")}</p></td>`).join("")}</tr>`,
-    )
-    .join("");
-  return `<table><tbody>${body}</tbody></table>`;
 }
 
 function convertCallout(editor: Editor, topPos: number) {
@@ -893,7 +959,7 @@ export function PageEditor() {
   const readOnly = useAppStore((s) =>
     s.page ? Boolean(s.readonlyPaths[s.page.path]) : false,
   );
-  const writing = useAppStore((s) => Boolean(s.aiWrite));
+  const writing = useAppStore((s) => Boolean(s.aiWrite || s.whiteboard));
   const sourceMode = useAppStore((s) => s.sourceMode);
   const minimap = useAppStore((s) => s.prefs.minimap);
   const markDirty = useAppStore((s) => s.markDirty);
@@ -909,7 +975,6 @@ export function PageEditor() {
   const sourceModeRef = useRef(false);
   const sourceTextRef = useRef("");
   const [sourceText, setSourceText] = useState("");
-  const slashCommandsRef = useRef<SlashCommand[]>(SLASH_COMMANDS);
   const [slash, setSlash] = useState<SlashState | null>(null);
   const [bubble, setBubble] = useState<{
     left: number;
@@ -1258,24 +1323,22 @@ export function PageEditor() {
       setSlash(null);
       return;
     }
-    const coords = editor.view.coordsAtPos(selection.from);
     const commands = filteredCommands(match[1]);
     const next: SlashState = {
+      child: null,
+      commands,
       from: $from.start(),
       to: selection.from,
       query: match[1],
-      left: coords.left,
-      top: coords.bottom + 6,
       index: 0,
     };
-    slashCommandsRef.current = commands;
     slashRef.current = next;
     setSlash(next);
   }, []);
 
   const updateBubble = useCallback((editor: Editor) => {
     const { selection } = editor.state;
-    if (selection.empty) {
+    if (selection.empty || ("node" in selection && selection.$from.nodeAfter?.type.name === "image")) {
       setBubble(null);
       return;
     }
@@ -1308,57 +1371,39 @@ export function PageEditor() {
         spellcheck: "false",
       },
       handleKeyDown: (_view, event) => {
+        if (isImeComposing(event)) return false;
         const current = slashRef.current;
-        if (current) {
-          const commands = slashCommandsRef.current;
-          if (event.key === "ArrowDown") {
+        if (current && current.commands.length) {
+          const { commands, index, child } = current;
+          const parent = commands[index];
+          const rows = child === null ? commands : parent.children!;
+          const select = (next: SlashState | null) => {
             event.preventDefault();
-            const next = {
-              ...current,
-              index: commands.length === 0 ? 0 : (current.index + 1) % commands.length,
-            };
             slashRef.current = next;
             setSlash(next);
             return true;
+          };
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            const delta = event.key === "ArrowDown" ? 1 : -1;
+            const i = ((child ?? index) + delta + rows.length) % rows.length;
+            return select(child === null ? { ...current, index: i } : { ...current, child: i });
           }
-          if (event.key === "ArrowUp") {
-            event.preventDefault();
-            const next = {
-              ...current,
-              index:
-                commands.length === 0
-                  ? 0
-                  : (current.index - 1 + commands.length) % commands.length,
-            };
-            slashRef.current = next;
-            setSlash(next);
-            return true;
-          }
-          if (event.key === "Escape") {
-            event.preventDefault();
-            slashRef.current = null;
-            setSlash(null);
-            return true;
-          }
-          if (event.key === "Enter" && commands.length > 0) {
-            event.preventDefault();
-            executeSlashCommand(
-              editorRef.current!,
-              commands[current.index] ?? commands[0],
-              current.from,
-              current.to,
-            );
-            slashRef.current = null;
-            setSlash(null);
-            return true;
+          // Consume Escape here before the window's focus-mode shortcut.
+          if (event.key === "Escape") event.stopPropagation();
+          if (child !== null && (event.key === "ArrowLeft" || event.key === "Escape"))
+            return select({ ...current, child: null });
+          if (event.key === "Escape") return select(null);
+          if (child === null && parent.children && (event.key === "ArrowRight" || event.key === "Enter"))
+            return select({ ...current, child: 0 });
+          if (event.key === "Enter") {
+            executeSlashCommand(editorRef.current!, rows[child ?? index], current.from, current.to);
+            return select(null);
           }
         }
         return false;
       },
       handlePaste: (_view, event) => {
-        const files = Array.from(event.clipboardData?.files ?? []).filter((file) =>
-          file.type.startsWith("image/"),
-        );
+        const files = imageFilesFromData(event.clipboardData);
         if (files.length > 0 && editorRef.current) {
           event.preventDefault();
           void insertImageFiles(editorRef.current, files);
@@ -1367,6 +1412,17 @@ export function PageEditor() {
         const active = editorRef.current;
         if (!active || active.isActive("table") || active.isActive("codeBlock")) return false;
         const text = event.clipboardData?.getData("text/plain") ?? "";
+        const { $from, empty } = active.state.selection;
+        const frame = pastedFrame(text.trim());
+        const target = frame ?? webTarget(text.trim());
+        if (target && active.isEditable && empty && $from.depth === 1 &&
+            $from.parent.type.name === "paragraph" && !$from.parent.content.size) {
+          event.preventDefault();
+          const { href, board } = target;
+          return active.commands.insertContentAt({ from: $from.before(), to: $from.after() },
+            board || frame ? [{ type: "webEmbed", attrs: { href, label: href, title: board ? null : "zheye:embed" } }, { type: "paragraph" }]
+              : linkParagraph(href, href, null));
+        }
         if (!text.includes("\t")) return false;
         const html = tsvToTableHtml(text);
         if (!html) return false;
@@ -1376,9 +1432,7 @@ export function PageEditor() {
       },
       handleDrop: (view, event, _slice, moved) => {
         if (moved) return false;
-        const files = Array.from(event.dataTransfer?.files ?? []).filter((file) =>
-          file.type.startsWith("image/"),
-        );
+        const files = imageFilesFromData(event.dataTransfer);
         if (files.length === 0 || !editorRef.current) return false;
         event.preventDefault();
         const coords = view.posAtCoords({ left: event.clientX, top: event.clientY });
@@ -1396,14 +1450,20 @@ export function PageEditor() {
       getMarkdown: () =>
         sourceModeRef.current
           ? sourceTextRef.current
-          : joinFrontmatter(frontmatterRef.current, editor.getMarkdown()),
+          : joinFrontmatter(frontmatterRef.current, serializeMarkdown(editor)),
       scrollToHeading: (pos) => {
         const doc = editor.state.doc;
         if (pos < 0 || pos > doc.content.size) return;
         editor.chain().focus().setTextSelection(pos + 1).run();
         const dom = editor.view.nodeDOM(pos);
         if (dom instanceof HTMLElement) {
-          dom.scrollIntoView({ block: "start", behavior: "smooth" });
+          const reduce = reducedMotion().matches;
+          dom.scrollIntoView({ block: "start", behavior: reduce ? "auto" : "smooth" });
+          if (!reduce) dom.animate([
+            { backgroundColor: "var(--accent-soft)", offset: 0 },
+            { backgroundColor: "var(--accent-soft)", offset: 0.55 },
+            { backgroundColor: "transparent" },
+          ], { duration: 1300, id: "heading-target" });
         }
       },
       getBlockSnippet: () => {
@@ -1516,6 +1576,26 @@ export function PageEditor() {
           }
           editor.view.dispatch(tr.scrollIntoView());
           editor.commands.focus();
+          // Highlighting must never change the outcome of an already applied edit.
+          if (CSS.highlights && typeof Highlight !== "undefined") {
+            const applied = editor.state.doc;
+            requestAnimationFrame(() => {
+              if (editor.isDestroyed || editor.state.doc !== applied) return;
+              tr.mapping.maps[0]?.forEach((_oldFrom, _oldTo, first, last) => {
+                if (last <= first || last > applied.content.size) return;
+                const a = editor.view.domAtPos(first);
+                const b = editor.view.domAtPos(last);
+                const range = document.createRange();
+                range.setStart(a.node, a.offset);
+                range.setEnd(b.node, b.offset);
+                const highlight = new Highlight(range);
+                CSS.highlights.set("zheye-applied", highlight);
+                window.setTimeout(() => {
+                  if (CSS.highlights.get("zheye-applied") === highlight) CSS.highlights.delete("zheye-applied");
+                }, 1150);
+              });
+            });
+          }
           return true;
         } catch {
           return false;
@@ -1533,7 +1613,7 @@ export function PageEditor() {
           }
           const { body: appendBody } = splitFrontmatter(content);
           if (!appendBody.trim()) return true;
-          const currentBody = editor.getMarkdown();
+          const currentBody = serializeMarkdown(editor);
           const combined = `${currentBody.trimEnd()}\n\n${appendBody}`;
           replaceEditorDocument(editor, prepareMarkdownForEditor(combined), {
             history: true,
@@ -1596,7 +1676,7 @@ export function PageEditor() {
   useLayoutEffect(() => {
     if (!editor) return;
     if (sourceMode) {
-      const markdown = joinFrontmatter(frontmatterRef.current, editor.getMarkdown());
+      const markdown = joinFrontmatter(frontmatterRef.current, serializeMarkdown(editor));
       sourceModeRef.current = true;
       sourceTextRef.current = markdown;
       setSourceText(markdown);
@@ -1621,6 +1701,11 @@ export function PageEditor() {
     }
   }, [editor, sourceMode, refreshStats]);
 
+  useEffect(() => {
+    if (!editor || sourceMode || readOnly || writing) return;
+    return trackCaret(editor.view.dom);
+  }, [editor, sourceMode, readOnly, writing, pageVersion]);
+
   // Load content into the editor whenever the store asks for a (re)load.
   useEffect(() => {
     if (!editor || pageVersion < 0) return;
@@ -1628,6 +1713,8 @@ export function PageEditor() {
     const page = useAppStore.getState().page;
     if (!page) return;
     loadedVersionRef.current = pageVersion;
+    const selectTitle = useAppStore.getState().selectNewTitle;
+    if (selectTitle) useAppStore.setState({ selectNewTitle: false });
     const { frontmatter, body } = splitFrontmatter(page.content);
     frontmatterRef.current = frontmatter;
     replaceEditorDocument(editor, body.length > 0 ? prepareMarkdownForEditor(body) : "", {
@@ -1635,7 +1722,13 @@ export function PageEditor() {
       emitUpdate: false,
     });
     try {
-      editor.commands.setTextSelection(1);
+      const first = editor.state.doc.firstChild;
+      if (selectTitle && !sourceModeRef.current && editor.isEditable && first?.type.name === "heading") {
+        editor.commands.setTextSelection({ from: 1, to: 1 + first.content.size });
+        editor.view.focus();
+      } else {
+        editor.commands.setTextSelection(1);
+      }
     } catch {
       // documents starting with an atom node keep their default selection
     }
@@ -1675,6 +1768,8 @@ export function PageEditor() {
       }
     };
     const handleBlur = () => {
+      slashRef.current = null;
+      setSlash(null);
       // Delay so clicking a bubble toolbar button keeps the selection.
       window.setTimeout(() => {
         if ((document.activeElement as HTMLElement | null)?.closest?.(".bubble-toolbar")) {
@@ -1727,10 +1822,9 @@ export function PageEditor() {
 
   useEffect(() => {
     setBlockHandle(null);
+    slashRef.current = null;
     setSlash(null);
   }, [pageVersion]);
-
-  const commands = useMemo(() => (slash ? filteredCommands(slash.query) : []), [slash]);
 
   if (!editor) {
     return <div className="editor-loading">正在加载编辑器…</div>;
@@ -1739,6 +1833,22 @@ export function PageEditor() {
   return (
     <div
       className={`editor-root${readOnly ? " is-readonly" : ""}${sourceMode ? " is-source-mode" : ""}`}
+      onKeyDownCapture={(event) => {
+        if (event.key !== " " || isImeComposing(event) || readOnly || sourceMode || reducedMotion().matches) return;
+        const { $from, empty } = editor.state.selection;
+        if (!empty || $from.parent.type.name !== "paragraph" ||
+            !/^(#{1,4}|>|[-*+]|1[.)])$/.test($from.parent.textContent)) return;
+        requestAnimationFrame(() => {
+          if (editor.isDestroyed) return;
+          const { $from: cursor } = editor.state.selection;
+          if (cursor.depth < 1) return;
+          const block = editor.view.nodeDOM(cursor.before(1));
+          if (block instanceof HTMLElement && block.matches("h1,h2,h3,h4,blockquote,ul,ol")) {
+            block.animate([{ opacity: 0.6, translate: "-4px 0" }, { opacity: 1, translate: "0 0" }],
+              { duration: 140, easing: settle, id: "markdown-format" });
+          }
+        });
+      }}
       onMouseMove={(event) => {
         if (readOnly || sourceMode) return;
         if ((event.target as HTMLElement).closest(".block-handle")) return;
@@ -1827,35 +1937,20 @@ export function PageEditor() {
           }}
         />
       )}
-      {slash && !readOnly && !sourceMode && commands.length > 0 && (
-        <div
-          className="slash-menu"
-          style={{ left: slash.left, top: slash.top }}
-          role="menu"
-        >
-          {commands.map((cmd, index) => (
-            <button
-              key={cmd.id}
-              type="button"
-              className={`slash-item${index === slash.index ? " is-active" : ""}`}
-              onMouseEnter={() => {
-                const next = { ...slash, index };
-                slashRef.current = next;
-                setSlash(next);
-              }}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => {
-                executeSlashCommand(editor, cmd, slash.from, slash.to);
-                slashRef.current = null;
-                setSlash(null);
-                editor.commands.focus();
-              }}
-            >
-              <span className="slash-label">{cmd.label}</span>
-              <span className="slash-hint">{cmd.hint}</span>
-            </button>
-          ))}
-        </div>
+      {slash && !readOnly && !sourceMode && slash.commands.length > 0 && (
+        <SlashMenu editor={editor} from={slash.from} query={slash.query}
+          index={slash.index} child={slash.child} commands={slash.commands}
+          onSelect={(index, child) => {
+            const next = { ...slash, index, child };
+            slashRef.current = next;
+            setSlash(next);
+          }}
+          onPick={cmd => {
+            executeSlashCommand(editor, cmd, slash.from, slash.to);
+            slashRef.current = null;
+            setSlash(null);
+          }}
+        />
       )}
       {bubble && !writing && !readOnly && !sourceMode && (
         <div
@@ -2073,6 +2168,7 @@ function AnnotationControls({ editor }: { editor: Editor }) {
             aria-label="标注旁注"
             onChange={(event) => setNoteDraft(event.target.value)}
             onKeyDown={(event) => {
+              if (isImeComposing(event)) return;
               if (event.key === "Enter") {
                 event.preventDefault();
                 saveNote();

@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Command, CornerDownLeft, FileText, Search, SquareStack } from "lucide-react";
 
 import { ipc, pickFolder } from "../lib/ipc";
 import { getEditorSelection } from "../lib/editorBridge";
 import { displayName } from "../lib/markdown";
 import { useT } from "../lib/i18n";
+import { isImeComposing } from "../lib/keyboard";
 import { exportCurrentDocx, exportCurrentHtml, printCurrentPage } from "../lib/exportActions";
 import { useAppStore } from "../store/app";
 import type { SearchHit, TreeNode } from "../lib/types";
@@ -51,18 +52,18 @@ export function CommandPalette() {
   const [searching, setSearching] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const debouncedQuery = useDebounced(query.trim(), 90);
+  const keyboardNav = useRef(false);
   const requestSeq = useRef(0);
   const t = useT();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     setQuery("");
     setSelected(0);
     setHits([]);
-    window.setTimeout(() => {
-      inputRef.current?.focus();
-      inputRef.current?.select();
-    }, 0);
+    keyboardNav.current = false;
+    inputRef.current?.focus({ preventScroll: true });
+    inputRef.current?.select();
   }, [open]);
 
   useEffect(() => {
@@ -127,6 +128,30 @@ export function CommandPalette() {
         subtitle: "⇧⌘N",
         keywords: "new folder 新建 文件夹",
         run: () => store.newFolder(),
+      },
+      {
+        id: "cmd-import-files",
+        title: "导入文件为页面…",
+        subtitle: "MD / TXT / PDF / DOCX",
+        keywords: "import file pdf docx txt markdown 导入 页面 文件",
+        run: () => void store.importFiles(),
+      },
+      {
+        id: "cmd-import-link",
+        title: "保存链接为页面…",
+        keywords: "import link url bookmark 链接 网页 保存 页面",
+        run: () => store.importLink(),
+      },
+      {
+        id: "cmd-ai-organize",
+        title: "AI 整理当前页 / 所选页面…",
+        subtitle: store.selectedPaths.length
+          ? `已选 ${store.selectedPaths.length} 项`
+          : store.page
+            ? "当前页"
+            : "",
+        keywords: "ai organize summarize document html 整理 思路 总结 文档 导出",
+        run: () => store.openAiOrganize(),
       },
       {
         id: "cmd-sidebar",
@@ -434,19 +459,30 @@ export function CommandPalette() {
 
   useEffect(() => {
     setSelected(0);
+    inputRef.current?.closest(".palette")?.querySelector(".palette-results")?.scrollTo(0, 0);
   }, [query, hits.length]);
+
+  useEffect(() => {
+    if (!open || !keyboardNav.current) return;
+    keyboardNav.current = false;
+    inputRef.current?.closest(".palette")?.querySelector(".palette-item.is-active")
+      ?.scrollIntoView({ block: "nearest" });
+  }, [open, selected]);
 
   useEffect(() => {
     if (!open) return;
     const handler = (event: KeyboardEvent) => {
+      if (isImeComposing(event)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         setOpen(false);
       } else if (event.key === "ArrowDown") {
         event.preventDefault();
+        keyboardNav.current = true;
         setSelected((i) => (items.length === 0 ? 0 : (i + 1) % items.length));
       } else if (event.key === "ArrowUp") {
         event.preventDefault();
+        keyboardNav.current = true;
         setSelected((i) =>
           items.length === 0 ? 0 : (i - 1 + items.length) % items.length,
         );
@@ -500,7 +536,7 @@ export function CommandPalette() {
                 role="option"
                 aria-selected={index === selected}
                 className={`palette-item${index === selected ? " is-active" : ""}`}
-                onMouseEnter={() => setSelected(index)}
+                onMouseMove={() => setSelected(index)}
                 onClick={() => {
                   setOpen(false);
                   item.run();

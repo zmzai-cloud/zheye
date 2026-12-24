@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Excalidraw, convertToExcalidrawElements } from "@excalidraw/excalidraw";
-import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
+import { useEffect, useRef, useState } from "react";
+import { CaptureUpdateAction, Excalidraw, MainMenu, convertToExcalidrawElements } from "@excalidraw/excalidraw";
+import type { ExcalidrawImperativeAPI, ExcalidrawInitialDataState } from "@excalidraw/excalidraw/types";
 import "@excalidraw/excalidraw/index.css";
-import { Save, X } from "lucide-react";
+import { Check, Plus, Minus, Maximize2, Minimize2, Scan, Workflow, X, RefreshCw } from "lucide-react";
 
-import { ipc, isIpcError } from "../lib/ipc";
+import { useWhiteboardLayout, motionAllowed } from "./useWhiteboardLayout";
+import { useDrawingTheme } from "./useDrawingTheme";
+import { useWhiteboardSave } from "./useWhiteboardSave";
 import { mermaidToElements, type WhiteboardElement } from "../lib/whiteboard";
 import { useAppStore } from "../store/app";
 
@@ -44,54 +46,94 @@ function toSkeleton(element: WhiteboardElement): Record<string, unknown> {
 }
 
 export function WhiteboardEditor() {
-  const whiteboard = useAppStore((s) => s.whiteboard);
-  const spaceId = useAppStore((s) => s.activeSpaceId);
-  const closeWhiteboard = useAppStore((s) => s.closeWhiteboard);
-  const setWhiteboardData = useAppStore((s) => s.setWhiteboardData);
-  const toast = useAppStore((s) => s.toast);
-  const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
+  const board = useAppStore(s => s.whiteboard);
+  return board && <Board key={board.spaceId + "/" + board.data.spacePath} session={board} />;
+}
 
-  const [elementCount, setElementCount] = useState(0);
+function Board({ session }: { session: NonNullable<ReturnType<typeof useAppStore.getState>["whiteboard"]> }) {
+  const { data, spaceId, anchor } = session;
+  const { spacePath, scene } = data;
+  const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
+  const { panel, slot, full, detached, toggle } = useWhiteboardLayout(spacePath, anchor, apiRef);
+  const { save, change, count, status, failed } = useWhiteboardSave(apiRef, spaceId, spacePath);
+  const [importMessage, setImportMessage] = useState("");
+  const [importing, setImporting] = useState(false);
   const [mermaidText, setMermaidText] = useState("flowchart TD\nA[开始] --> B{判断}\nB -->|是| C[完成]");
   const [mermaidError, setMermaidError] = useState("");
-  const [status, setStatus] = useState("");
-  const [saving, setSaving] = useState(false);
-
-  const spacePath = whiteboard?.data.spacePath ?? "";
-  const initialData = useMemo(() => {
-    if (!whiteboard) return { elements: [], appState: { viewBackgroundColor: "#ffffff" }, files: {} };
-    const scene = whiteboard.data.scene;
-    return {
-      elements: Array.isArray(scene?.elements) ? scene.elements : [],
-      appState: (scene?.appState as Record<string, unknown>) ?? { viewBackgroundColor: "#ffffff" },
-      files: (scene?.files as Record<string, unknown>) ?? {},
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [spacePath]);
+  const [initialData] = useState(() => ({ ...scene, scrollToContent: true }) as unknown as ExcalidrawInitialDataState);
+  const theme = useDrawingTheme();
+  const [percent, setPercent] = useState(100);
+  const zoom = (factor: number) => {
+    const board = apiRef.current;
+    if (!board) return;
+    const state = board.getAppState();
+    const old = state.zoom.value;
+    const value = (factor ? Math.min(3, Math.max(.1, old * factor)) : 1) as typeof old;
+    const delta = (1 / value - 1 / old) / 2;
+    board.updateScene({ appState: {
+      zoom: { value }, scrollX: state.scrollX + state.width * delta, scrollY: state.scrollY + state.height * delta,
+    } });
+  };
+  const fit = () => {
+    const board = apiRef.current;
+    if (!board?.getSceneElements().length) return zoom(0);
+    board.scrollToContent(undefined, {
+      fitToViewport: true, maxZoom: 1.2, animate: motionAllowed(), duration: 210, viewportZoomFactor: .68,
+    });
+  };
 
   useEffect(() => {
-    if (!whiteboard) return;
-    setElementCount(Array.isArray(whiteboard.data.scene?.elements) ? whiteboard.data.scene.elements.length : 0);
-    setStatus("");
-    setMermaidError("");
-    apiRef.current = null;
-  }, [whiteboard?.data.spacePath]);
+    if (status === "已保存" || failed) setImportMessage("");
+  }, [status, failed]);
+
+  const close = async (restoreFocus: boolean) => {
+    const image = slot.current;
+    if (!(await save())) return;
+    const store = useAppStore.getState();
+    if (store.whiteboard !== session) return;
+    store.closeWhiteboard();
+    if (restoreFocus) requestAnimationFrame(() => image?.querySelector("img")?.focus({ preventScroll: true }));
+  };
+  const done = () => {
+    if (importing) setImporting(false);
+    else if (full && !detached) { void save(); toggle(); }
+    else void close(true);
+  };
 
   useEffect(() => {
-    if (!whiteboard) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        const target = event.target as HTMLElement | null;
-        if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
-        if (document.querySelector(".excalidraw .Modal")) return;
-        closeWhiteboard();
+    const outside = (event: PointerEvent) => {
+      const target = event.target as HTMLElement;
+      if (panel.current?.contains(target) || target.closest(".excalidraw, .excalidraw-modal-container, .Modal")) return;
+      if (!full && !failed) {
+        // Let the canvas text editor commit its blur before taking the last snapshot.
+        if (apiRef.current?.getAppState().editingTextElement) requestAnimationFrame(() => void close(false));
+        else void close(false);
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [whiteboard, closeWhiteboard]);
-
-  if (!whiteboard || !spacePath) return null;
+    const key = (e: KeyboardEvent) => {
+      if (e.isComposing || e.defaultPrevented) return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        e.stopPropagation();
+        void save();
+        return;
+      }
+      if (e.key !== "Escape") return;
+      const state = apiRef.current?.getAppState();
+      if (!importing && (state?.editingTextElement || state?.openDialog || state?.openMenu ||
+          state?.openPopup || state?.openSidebar || state?.activeTool.type !== "selection" ||
+          Object.keys(state.selectedElementIds).length || document.querySelector(".excalidraw .Modal"))) return;
+      e.preventDefault();
+      e.stopPropagation();
+      done();
+    };
+    document.addEventListener("pointerdown", outside, true);
+    window.addEventListener("keydown", key, true);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("keydown", key, true);
+    };
+  });
 
   const importMermaid = () => {
     const result = mermaidToElements(mermaidText);
@@ -105,143 +147,88 @@ export function WhiteboardEditor() {
       return;
     }
     try {
+      // The parser emits each node followed by its caption. Bind those captions
+      // so dragging a shape also moves the text, including diamond labels.
+      const shapes = [];
+      for (let i = 0; i < result.elements.length; i++) {
+        const el = result.elements[i];
+        const next = result.elements[i + 1];
+        const shape = toSkeleton(el);
+        if (["rectangle", "diamond", "ellipse"].includes(el.type) && next?.type === "text") {
+          shape.label = { text: next.text, fontSize: next.fontSize, strokeColor: next.strokeColor };
+          i++;
+        }
+        shapes.push(shape);
+      }
       const converted = convertToExcalidrawElements(
-        result.elements.map(toSkeleton) as any,
+        shapes as Parameters<typeof convertToExcalidrawElements>[0],
         { regenerateIds: true },
       );
       const existing = api.getSceneElements();
-      api.updateScene({ elements: [...existing, ...converted] });
+      api.updateScene({ elements: [...existing, ...converted], captureUpdate: CaptureUpdateAction.IMMEDIATELY });
+      setImporting(false);
+      requestAnimationFrame(fit);
       setMermaidError("");
-      setStatus(`已从 Mermaid 导入 ${converted.length} 个元素`);
+      setImportMessage(`已从 Mermaid 导入 ${converted.length} 个元素`);
     } catch (error) {
       setMermaidError(error instanceof Error ? error.message : "Mermaid 转换失败");
     }
   };
 
-  const save = async () => {
-    if (!spaceId || saving) return;
-    const api = apiRef.current;
-    if (!api) {
-      setStatus("白板尚未就绪");
-      return;
-    }
-    setSaving(true);
-    try {
-      const elements = api.getSceneElements().filter((element) => !element.isDeleted);
-      const appState = api.getAppState();
-      const scene = {
-        type: "excalidraw",
-        version: 2,
-        elements,
-        appState: {
-          viewBackgroundColor: appState.viewBackgroundColor ?? "#ffffff",
-          gridSize: appState.gridSize ?? 20,
-        },
-        files: api.getFiles(),
-      };
-      const saved = await ipc.whiteboardSave(spaceId, spacePath, scene);
-      setWhiteboardData(saved);
-      window.dispatchEvent(new Event("tome-asset-updated"));
-      setElementCount(elements.length);
-      setStatus("已保存到 .excalidraw.svg");
-      toast("白板已保存", "success");
-    } catch (error) {
-      const payload = await isIpcError(error);
-      setStatus(payload?.message ?? "保存失败");
-    } finally {
-      setSaving(false);
-    }
-  };
-
   return (
-    <div
-      className="whiteboard-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) {
-          void save().then(() => closeWhiteboard());
-        }
-      }}
-    >
-      <div className="whiteboard-modal" role="dialog" aria-modal="true" aria-label="白板编辑器">
-        <header className="whiteboard-head">
-          <div className="whiteboard-title">
-            <span className="whiteboard-title-icon">✎</span>
-            <h3>白板</h3>
-            <span className="whiteboard-path" title={spacePath}>
-              {spacePath}
-            </span>
-            <span className="whiteboard-count">{elementCount} 个元素</span>
-          </div>
-          <div className="whiteboard-head-actions">
-            <button
-              type="button"
-              className="btn btn-primary whiteboard-save"
-              disabled={saving}
-              onClick={() => void save()}
-            >
-              <Save size={13} /> 保存
-            </button>
-            <button
-              type="button"
-              className="icon-btn whiteboard-close"
-              title="关闭"
-              onClick={() => closeWhiteboard()}
-            >
-              <X size={16} />
-            </button>
-          </div>
-        </header>
-        <div className="whiteboard-body">
-          <aside className="whiteboard-side">
-            <div className="whiteboard-mermaid">
-              <label className="whiteboard-field">
-                Mermaid → 白板
-                <textarea
-                  className="whiteboard-mermaid-input"
-                  value={mermaidText}
-                  onChange={(event) => setMermaidText(event.target.value)}
-                  spellCheck={false}
-                />
-              </label>
-              <button
-                type="button"
-                className="btn btn-ghost whiteboard-mermaid-btn"
-                onClick={importMermaid}
-              >
-                导入 Mermaid
-              </button>
-              {mermaidError && <p className="whiteboard-error">{mermaidError}</p>}
-              <p className="whiteboard-hint">
-                支持 flowchart / graph / sequenceDiagram，转换为矩形、文本与箭头。
-              </p>
-            </div>
-            <p className="whiteboard-status">{status || "使用 Excalidraw 工具绘制；保存写入 SVG metadata"}</p>
-            <p className="whiteboard-hint">
-              白板是合法 SVG，可直接作为图片预览；保存后同时更新静态 SVG 与内嵌 Excalidraw scene。
-            </p>
-          </aside>
-          <div className="whiteboard-canvas-wrap">
-            <div className="excalidraw-host">
-              <Excalidraw
-                key={spacePath}
-                initialData={initialData as any}
-                theme={
-                  typeof document !== "undefined" &&
-                  document.documentElement.dataset.spaceMode === "dark"
-                    ? "dark"
-                    : "light"
-                }
-                langCode="zh-CN"
-                excalidrawAPI={(api) => {
-                  apiRef.current = api;
-                }}
-                onChange={(elements) => {
-                  setElementCount(elements.filter((element) => !element.isDeleted).length);
-                }}
-              />
-            </div>
-          </div>
+    <div className={full ? "whiteboard-backdrop is-full" : "whiteboard-backdrop"}>
+      <div ref={panel} className="whiteboard-modal" role={full ? "dialog" : "region"}
+        aria-modal={full || undefined} aria-label="手绘白板">
+        <div className="excalidraw-host">
+          <Excalidraw initialData={initialData} autoFocus handleKeyboardGlobally={false}
+            theme={theme}
+            langCode="zh-CN" excalidrawAPI={api => { apiRef.current = api; }} onChange={change}
+            onScrollChange={(_x, _y, zoom) => setPercent(Math.round(zoom.value * 100))}>
+            <MainMenu>
+              <MainMenu.DefaultItems.SaveAsImage />
+              <MainMenu.DefaultItems.Export />
+              <MainMenu.DefaultItems.LoadScene />
+              <MainMenu.Separator />
+              <MainMenu.DefaultItems.ChangeCanvasBackground />
+              <MainMenu.Separator />
+              <MainMenu.DefaultItems.ClearCanvas />
+            </MainMenu>
+          </Excalidraw>
         </div>
+        <div className="wb-actions" role="group" aria-label="白板操作">
+          <button type="button" className="whiteboard-save" title={status + " · 点击保存"} aria-label="立即保存"
+            onClick={() => void save()}>
+            {failed ? <RefreshCw size={15} /> : <Check size={15} />}
+            <span className="whiteboard-status" role="status">{failed ? "重试" : status === "待保存" && importMessage ? importMessage : status}</span>
+          </button>
+          <span className="whiteboard-count">{count} 个元素</span>
+          <div className="wb-zoom">
+            <button type="button" aria-label="缩小画布" onClick={() => zoom(1/1.2)}><Minus size={14} /></button>
+            <button type="button" title="重置缩放" onClick={() => zoom(0)}>{percent}%</button>
+            <button type="button" aria-label="放大内容" onClick={() => zoom(1.2)}><Plus size={14} /></button>
+          </div>
+          <button type="button" aria-label="适应画布" title="适应画布" onClick={fit}><Scan size={16} /></button>
+          <button type="button" aria-label="导入 Mermaid" title="导入 Mermaid" aria-expanded={importing}
+            onClick={() => setImporting(value => !value)}><Workflow size={16} /></button>
+          {!detached && <button type="button" title={full ? "缩回正文" : "放大画布"}
+            aria-label={full ? "缩回正文" : "放大画布"} onClick={toggle}>
+            {full ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+          </button>}
+          <button type="button" className="whiteboard-close" onClick={done}>完成</button>
+        </div>
+        {failed && <button type="button" role="alert" className="wb-retry" onClick={() => void save()}>
+          {status} · 点击重试
+        </button>}
+        {importing && <div className="whiteboard-mermaid">
+          <button type="button" aria-label="收起导入" className="icon-btn" onClick={() => setImporting(false)}><X size={14} /></button>
+          <label>导入 Mermaid
+            <textarea autoFocus className="whiteboard-mermaid-input" value={mermaidText}
+              onChange={event => setMermaidText(event.target.value)} spellCheck={false} />
+          </label>
+          {mermaidError && <p className="whiteboard-error">{mermaidError}</p>}
+          <span>支持流程图和时序图</span>
+          <button type="button" className="btn btn-primary whiteboard-mermaid-btn" onClick={importMermaid}>插入画布</button>
+        </div>}
       </div>
     </div>
   );

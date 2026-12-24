@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/zheye-core", "crates/zheye-cli", "src-tauri"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 
@@ -22,3 +22,6 @@ reqwest = { version = "0.12", features = ["json", "stream"] }
 futures-util = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "time", "sync"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
+flate2 = "1"
+quick-xml = "0.42"
+encoding_rs = "0.8"

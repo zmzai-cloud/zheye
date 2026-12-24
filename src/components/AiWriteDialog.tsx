@@ -100,6 +100,7 @@ function WritePopover({ state }: { state: AiWriteState }) {
           ? below : above;
       }
       top = Math.max(12, Math.min(maxTop, top));
+      el.style.transformOrigin = anchored && top < rect.top ? "30% bottom" : "30% top";
       el.style.top = top + "px";
       el.style.left = Math.max(12, Math.min(maxLeft, left)) + "px";
       el.classList.toggle("show-excerpt", !anchored || (top < rect.bottom && top + height > rect.top));

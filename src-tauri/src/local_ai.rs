@@ -25,6 +25,10 @@ const MAX_LOCAL_SOURCES: usize = 6;
 const MAX_EXCERPT_CHARS: usize = 700;
 const MAX_CONTEXT_CHARS: usize = 8000;
 
+pub const MAX_ORGANIZE_SOURCES: usize = 12;
+const MAX_ORGANIZE_PAGE_CHARS: usize = 12_000;
+const MAX_ORGANIZE_CONTEXT_CHARS: usize = 48_000;
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalAiStatus {
@@ -764,6 +768,107 @@ pub fn build_ask_prompt(
     prompt
 }
 
+#[derive(Clone, Debug)]
+pub struct OrganizeSource {
+    pub path: String,
+    pub title: String,
+    pub content: String,
+}
+
+/// Cap one source page and the combined context so local CLI prompts stay
+/// predictable even when the user selects large notes.
+fn bounded_organize_sources(sources: &[OrganizeSource]) -> Vec<(usize, &OrganizeSource, String)> {
+    let mut out = Vec::new();
+    // Reserve space for every numbered source, even after several long pages.
+    let sources = &sources[..sources.len().min(MAX_ORGANIZE_SOURCES)];
+    let overhead: usize = sources
+        .iter()
+        .map(|s| s.title.chars().count() + s.path.chars().count() + 16)
+        .sum();
+    let mut remaining = MAX_ORGANIZE_CONTEXT_CHARS.saturating_sub(overhead);
+    for (index, source) in sources.iter().enumerate() {
+        let body = vault::strip_frontmatter(&source.content).trim();
+        let limit = MAX_ORGANIZE_PAGE_CHARS.min(remaining / (sources.len() - index));
+        let mut chars = body.chars();
+        let mut text: String = chars.by_ref().take(limit).collect();
+        if chars.next().is_some() {
+            let marker = "\n…（本页内容已截断）";
+            text = text
+                .chars()
+                .take(limit.saturating_sub(marker.chars().count()))
+                .chain(marker.chars())
+                .take(limit)
+                .collect();
+        }
+        remaining -= text.chars().count();
+        out.push((index + 1, source, text));
+    }
+    out
+}
+
+pub fn build_organize_prompt(
+    space_name: &str,
+    instruction: &str,
+    sources: &[OrganizeSource],
+    mode: &str,
+) -> String {
+    let mut prompt = String::new();
+    prompt.push_str(
+        "你是折页的本地知识整理助手。请只依据下面带编号的页面内容整理，不要编造资料之外的事实。\n\
+         输出要求：\n\
+         - 只输出最终 Markdown 文档，不要用代码围栏包住全文，不要解释过程，不要调用任何工具或修改文件。\n\
+         - 第一行用一级标题 `# 标题` 写出文档标题，再按内容组织小标题、段落、列表或引用。\n\
+         - 在相关句末使用 [编号] 标注出处，编号对应下方「资料」，可连续引用如 [1][2]。\n\
+         - 资料不足、缺失或互相矛盾时请直接说明，不要自行补全。\n",
+    );
+    if mode == "html" {
+        prompt.push_str("\n- 这份文档还会用于生成可直接打开的 HTML 页面，请使用清晰的标题层级、短段落和要点列表。\n");
+    }
+    prompt.push_str(&format!("\n空间：{space_name}\n"));
+    prompt.push_str(&format!("用户要求：{}\n\n资料：\n", instruction.trim()));
+    let bounded = bounded_organize_sources(sources);
+    if bounded.is_empty() {
+        prompt.push_str("（没有可用的页面内容）\n");
+    } else {
+        for (index, source, text) in bounded {
+            prompt.push_str(&format!(
+                "[{index}] 《{}》（{}）\n{}\n\n",
+                source.title, source.path, text
+            ));
+        }
+    }
+    prompt
+}
+
+/// Text sent as the `selection` for the remote Memory AI fallback. It includes
+/// only the pages the user explicitly selected.
+pub fn build_organize_selection(sources: &[OrganizeSource]) -> String {
+    let mut out = String::new();
+    for (index, source, text) in bounded_organize_sources(sources) {
+        out.push_str(&format!(
+            "[{index}] 《{}》（{}）\n{}\n\n",
+            source.title, source.path, text
+        ));
+    }
+    out
+}
+
+pub fn build_organize_remote_instruction(instruction: &str, mode: &str) -> String {
+    let mut text = format!(
+        "请只依据我提供的编号页面内容，按照以下要求整理成一篇 Markdown 文档：{}。\n\
+         第一行用一级标题 `# 标题` 写出文档标题，相关句末用 [编号] 标注来源，资料不足时直接说明；\n\
+         不要解释过程，不要调用工具，不要用代码围栏包住全文，只输出 Markdown 正文。",
+        instruction.trim()
+    );
+    if mode == "html" {
+        text.push_str(
+            "\n这份文档会用于生成可分享的 HTML 页面，请使用清晰的标题层级、短段落和要点列表。",
+        );
+    }
+    text.push_str("\n\n以下是编号资料：\n");
+    text
+}
+
 pub fn build_ai_action_prompt(
     action: &str,
     selection: &str,
@@ -925,5 +1030,50 @@ mod tests {
         assert!(welcome.text.contains("本地优先的 wiki"));
         assert!(!welcome.text.contains("# "));
         let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn long_pages_do_not_drop_later_citations() {
+        let pages: Vec<_> = (1..=12)
+            .map(|i| OrganizeSource {
+                path: format!("{i}.md"),
+                title: format!("资料{i}"),
+                content: "长".repeat(13000),
+            })
+            .collect();
+        let selection = build_organize_selection(&pages);
+        assert!(selection.contains("[12] 《资料12》（12.md）\n长"));
+        assert!(selection.chars().count() <= MAX_ORGANIZE_CONTEXT_CHARS);
+    }
+
+    #[test]
+    fn organize_prompt_contains_numbered_sources_instruction_and_bounds() {
+        let sources = vec![
+            OrganizeSource {
+                path: "资料/一.md".into(),
+                title: "一".into(),
+                content: "---\ntags: [x]\n---\n# 一\n\n第一页正文".into(),
+            },
+            OrganizeSource {
+                path: "资料/二.md".into(),
+                title: "二".into(),
+                content: format!("# 二\n\n{}", "很长的内容".repeat(4000)),
+            },
+        ];
+        let prompt =
+            build_organize_prompt("产品研究", "帮我整理一下「测试」的思路", &sources, "html");
+        assert!(prompt.contains("帮我整理一下「测试」的思路"));
+        assert!(prompt.contains("[1] 《一》（资料/一.md）"));
+        assert!(prompt.contains("第一页正文"));
+        assert!(prompt.contains("[2] 《二》（资料/二.md）"));
+        assert!(prompt.contains("本页内容已截断"));
+        assert!(prompt.contains("HTML 页面"));
+        assert!(!prompt.contains("tags: [x]"));
+        let selection = build_organize_selection(&sources);
+        assert!(selection.starts_with("[1] 《一》（资料/一.md）"));
+        assert!(selection.contains("[2] 《二》"));
+        let remote = build_organize_remote_instruction("整理思路", "html");
+        assert!(remote.contains("整理思路"));
+        assert!(remote.contains("HTML 页面"));
+        assert!(remote.contains("[编号]"));
     }
 }

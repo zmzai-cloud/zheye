@@ -336,6 +336,22 @@ export interface SavedAsset {
   src: string;
 }
 
+export interface ImportedPage {
+  path: string;
+  title: string;
+  kind: string;
+  warning: string | null;
+  originalPath: string | null;
+}
+
+export interface ImportPick {
+  name: string;
+  /** Desktop: path to read in Rust. */
+  path?: string;
+  /** Browser preview (or dropped file): file bytes. */
+  dataBase64?: string;
+}
+
 export interface SearchHit {
   path: string;
   title: string;

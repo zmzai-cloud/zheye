@@ -22,9 +22,11 @@ import {
   onAiActionStream,
   onSyncState,
   onVaultChanged,
+  pickImportFiles,
 } from "../lib/ipc";
 import { basename, dirname, displayName, updateFrontmatter } from "../lib/markdown";
 import { applySpaceTheme } from "../lib/theme";
+import { readDraft, removeDraft, writeDraft } from "../lib/drafts";
 import type {
   AskHistoryTurn,
   AskSource,
@@ -37,6 +39,7 @@ import type {
   CardReference,
   HistoryEntry,
   HistorySnapshot,
+  ImportedPage,
   PageWidth,
   PageError,
   PaneInfo,
@@ -73,10 +76,16 @@ export interface OutlineItem {
 
 export type ToastTone = "info" | "error" | "success";
 
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
 export interface Toast {
   id: number;
   message: string;
   tone: ToastTone;
+  action?: ToastAction;
 }
 
 export interface PromptState {
@@ -93,6 +102,7 @@ export interface ConfirmState {
   confirmLabel?: string;
   danger?: boolean;
   onConfirm: () => void | Promise<void>;
+  onCancel?: () => void | Promise<void>;
 }
 
 export interface MenuItem {
@@ -115,6 +125,11 @@ export interface AiTurn {
   stopped?: boolean;
   llmDisabled?: boolean;
   createdAt: number;
+}
+
+export interface AiOrganizeSeed {
+  spaceId: string;
+  paths: string[];
 }
 
 export interface AiWriteState {
@@ -209,12 +224,13 @@ interface AppStore {
   tree: TreeNode[];
   expanded: Record<string, boolean>;
   page: OpenedPage | null;
+  selectNewTitle: boolean;
   pageError: PageError | null;
   pageStats: { title: string; wordCount: WordCount };
   outline: OutlineItem[];
   outlineOpen: boolean;
   mindMapOpen: boolean;
-  whiteboard: { data: WhiteboardData; pagePath: string } | null;
+  whiteboard: { data: WhiteboardData; pagePath: string; spaceId: string; anchor?: HTMLElement } | null;
   findOpen: boolean;
   findSeed: string;
   paletteOpen: boolean;
@@ -239,6 +255,7 @@ interface AppStore {
   aiTurns: Record<string, AiTurn[]>;
   aiRequest: { requestId: string; spaceId: string; turnId: string } | null;
   aiWrite: AiWriteState | null;
+  aiOrganize: AiOrganizeSeed | null;
   syncSpaces: Record<string, SyncSpaceStatus>;
   syncUnauthorized: boolean;
   settingsOpen: boolean;
@@ -259,6 +276,7 @@ interface AppStore {
   bookmarks: Bookmark[];
   readonlyPaths: Record<string, boolean>;
   focusMode: boolean;
+  quietWriting: boolean;
   typewriterMode: boolean;
   sourceMode: boolean;
   pinned: string[];
@@ -347,9 +365,8 @@ interface AppStore {
   importCard: (sourceSpaceId: string, sourcePath: string) => Promise<void>;
   newDatabase: () => Promise<void>;
   newWhiteboard: (title?: string | null) => Promise<void>;
-  openWhiteboard: (spacePath: string) => Promise<void>;
+  openWhiteboard: (spacePath: string, anchor?: HTMLElement) => Promise<void>;
   closeWhiteboard: () => void;
-  setWhiteboardData: (data: WhiteboardData) => void;
   clearPageError: () => void;
   globalReplace: (
     query: string,
@@ -379,15 +396,20 @@ interface AppStore {
   replayGuide: () => Promise<void>;
   switchSpace: (spaceId: string) => Promise<void>;
   refreshTree: () => Promise<void>;
-  openPage: (path: string, opts?: { skipHistory?: boolean }) => Promise<void>;
+  openPage: (path: string, opts?: { skipHistory?: boolean; selectNewTitle?: boolean }) => Promise<void>;
   newPage: (parentRel?: string | null) => Promise<void>;
   newFolder: (parentRel?: string | null) => void;
+  importFiles: () => Promise<void>;
+  importLink: () => void;
+  openAiOrganize: (paths?: string[]) => void;
+  closeAiOrganize: () => void;
   renameEntry: (path: string) => void;
   trashEntry: (path: string) => void;
   createSpaceFromFolder: (folder: string) => Promise<void>;
   addExistingSpaceFromFolder: (folder: string) => Promise<void>;
   removeSpace: (spaceId: string) => void;
   markDirty: () => void;
+  flushDraft: () => void;
   flushSave: () => Promise<void>;
   reloadCurrentPage: () => Promise<void>;
   handleVaultChange: (payload: VaultChange) => void;
@@ -405,7 +427,7 @@ interface AppStore {
   toggleExpandedAll: () => void;
   goBack: () => Promise<void>;
   goForward: () => Promise<void>;
-  toast: (message: string, tone?: ToastTone) => void;
+  toast: (message: string, tone?: ToastTone, action?: ToastAction) => void;
   dismissToast: (id: number) => void;
   askText: (prompt: PromptState) => void;
   askConfirm: (confirm: ConfirmState) => void;
@@ -419,6 +441,8 @@ interface AppStore {
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let savingPromise: Promise<void> | null = null;
 let editSeq = 0;
+let draftTimer: ReturnType<typeof setTimeout> | null = null;
+const missingNoticePaths = new Set<string>();
 let prefsTimer: ReturnType<typeof setTimeout> | null = null;
 let layoutTimer: ReturnType<typeof setTimeout> | null = null;
 let toastSeq = 0;
@@ -427,6 +451,88 @@ let paneSeq = 0;
 function nextPaneId(): string {
   paneSeq += 1;
   return `pane_${Date.now().toString(36)}_${paneSeq}`;
+}
+
+function draftPathKey(spaceId: string, path: string): string {
+  return `${spaceId}\u0000${path}`;
+}
+
+function clearMissingNotice(spaceId: string, path: string) {
+  missingNoticePaths.delete(draftPathKey(spaceId, path));
+}
+
+function showMissingNotice(spaceId: string, path: string) {
+  const key = draftPathKey(spaceId, path);
+  if (missingNoticePaths.has(key)) return;
+  missingNoticePaths.add(key);
+  useAppStore
+    .getState()
+    .toast("页面已在外部删除或移动，继续编辑并保存会重新创建该文件", "info");
+}
+
+function persistDraftNow() {
+  if (draftTimer) {
+    clearTimeout(draftTimer);
+    draftTimer = null;
+  }
+  const state = useAppStore.getState();
+  const page = state.page;
+  const spaceId = state.activeSpaceId;
+  if (!page || !spaceId || !page.dirty) return;
+  const content = getEditorMarkdown();
+  if (content == null) return;
+  writeDraft(spaceId, page.path, {
+    content,
+    baseHash: page.hash,
+    savedAt: Date.now(),
+  });
+}
+
+function scheduleDraftPersist() {
+  if (draftTimer) clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => {
+    draftTimer = null;
+    persistDraftNow();
+    // Autosave runs at 700ms; only persist a draft if the page is still dirty
+    // (save failed, is still in flight, or the edit happened during a save).
+  }, 1200);
+}
+
+function maybeRecoverDraft(spaceId: string, path: string, diskContent: string) {
+  const draft = readDraft(spaceId, path);
+  if (!draft) return;
+  if (draft.content === diskContent) {
+    removeDraft(spaceId, path);
+    return;
+  }
+  const store = useAppStore.getState();
+  store.askConfirm({
+    title: "恢复未保存的草稿？",
+    message: "上次退出时有尚未写入磁盘的修改。恢复后会在保存时写回；取消将丢弃这份草稿。",
+    confirmLabel: "恢复草稿",
+    onCancel: () => removeDraft(spaceId, path),
+    onConfirm: () => {
+      const current = useAppStore.getState();
+      if (
+        current.activeSpaceId !== spaceId ||
+        !current.page ||
+        current.page.path !== path
+      ) {
+        return;
+      }
+      useAppStore.setState({
+        page: {
+          ...current.page,
+          content: draft.content,
+          dirty: true,
+          saving: false,
+          version: current.page.version + 1,
+        },
+      });
+      current.markDirty();
+      current.toast("已恢复未保存的草稿", "info");
+    },
+  });
 }
 
 function normalizePaneSizes(panes: PaneInfo[]): PaneInfo[] {
@@ -567,7 +673,7 @@ function rememberRecent(path: string, title: string) {
 
 async function loadPageIntoActivePane(
   path: string,
-  opts?: { skipHistory?: boolean },
+  opts?: { skipHistory?: boolean; selectNewTitle?: boolean },
 ): Promise<boolean> {
   const state = useAppStore.getState();
   const spaceId = state.activeSpaceId;
@@ -600,6 +706,7 @@ async function loadPageIntoActivePane(
     }
     editSeq += 1;
     useAppStore.setState({
+      selectNewTitle: Boolean(opts?.selectNewTitle),
       page: {
         path: page.path,
         content: page.content,
@@ -623,6 +730,8 @@ async function loadPageIntoActivePane(
     });
     rememberRecent(page.path, displayName(page.path));
     persistLayoutSoon();
+    clearMissingNotice(spaceId, page.path);
+    maybeRecoverDraft(spaceId, page.path, page.content);
     return true;
   } catch (error) {
     const payload = await isIpcError(error);
@@ -695,6 +804,16 @@ async function runSaves() {
         rememberRecent(finalPath, displayName(finalPath));
         void current.refreshTree();
       }
+      clearMissingNotice(spaceId, pathAtStart);
+      clearMissingNotice(spaceId, finalPath);
+      if (stillDirty) {
+        removeDraft(spaceId, pathAtStart);
+        removeDraft(spaceId, finalPath);
+        scheduleDraftPersist();
+      } else {
+        removeDraft(spaceId, pathAtStart);
+        removeDraft(spaceId, finalPath);
+      }
     } catch (error) {
       const payload = await isIpcError(error);
       const current = useAppStore.getState();
@@ -706,6 +825,7 @@ async function runSaves() {
       ) {
         try {
           const conflict = await ipc.vaultRead(spaceId, payload.conflictPath);
+          const stillDirty = editSeq !== seqAtStart;
           useAppStore.setState((s) =>
             s.page
               ? {
@@ -714,7 +834,7 @@ async function runSaves() {
                     path: conflict.path,
                     content: conflict.content,
                     hash: conflict.hash,
-                    dirty: false,
+                    dirty: stillDirty,
                     saving: false,
                     savedAt: Date.now(),
                   },
@@ -727,6 +847,11 @@ async function runSaves() {
               : {},
           );
           persistLayoutSoon();
+          clearMissingNotice(spaceId, pathAtStart);
+          clearMissingNotice(spaceId, conflict.path);
+          removeDraft(spaceId, pathAtStart);
+          removeDraft(spaceId, conflict.path);
+          if (stillDirty) scheduleDraftPersist();
           current.toast("页面在外部被修改，当前编辑已另存为冲突副本", "info");
           rememberRecent(conflict.path, displayName(conflict.path));
           void current.refreshTree();
@@ -736,11 +861,49 @@ async function runSaves() {
         }
       }
       useAppStore.setState((s) => (s.page ? { page: { ...s.page, saving: false } } : {}));
-      current.toast(payload?.message ?? "保存失败", "error");
+      persistDraftNow();
+      current.toast(payload?.message ?? "保存失败", "error", {
+        label: "重试",
+        run: () => {
+          void useAppStore.getState().flushSave();
+        },
+      });
       break;
     }
   }
   useAppStore.setState((s) => (s.page && s.page.saving ? { page: { ...s.page, saving: false } } : {}));
+}
+
+// The native command returns the relative trash path. Restore by ID only in
+// the originating space, never by a potentially reused Markdown filename.
+function undoTrash(spaceId: string, ids: string[]): ToastAction | undefined {
+  if (!ids.length) return;
+  return {
+    label: "撤销",
+    run: async () => {
+      const store = useAppStore.getState();
+      if (store.activeSpaceId !== spaceId) {
+        store.toast("请回到原空间，在最近删除中恢复", "info");
+        return;
+      }
+      const restored: string[] = [];
+      for (const id of ids) {
+        try {
+          restored.push(await ipc.trashRestore(spaceId, id));
+        } catch {
+          // Another window or the library may have already restored this entry.
+        }
+      }
+      if (useAppStore.getState().activeSpaceId !== spaceId) return;
+      await store.refreshTree();
+      if (useAppStore.getState().libraryOpen) await store.loadTrash();
+      if (restored.length !== ids.length) {
+        store.toast(`已恢复 ${restored.length} 项，其余请在最近删除中查看`, "info");
+      } else {
+        store.toast(ids.length === 1 ? `已恢复「${displayName(restored[0])}」` : `已恢复 ${ids.length} 项`, "success");
+      }
+    },
+  };
 }
 
 export const useAppStore = create<AppStore>((set, get) => ({
@@ -752,6 +915,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   tree: [],
   expanded: {},
   page: null,
+  selectNewTitle: false,
   pageError: null,
   pageStats: { title: "", wordCount: { cjk: 0, words: 0, total: 0 } },
   outline: [],
@@ -797,6 +961,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   aiTurns: {},
   aiRequest: null,
   aiWrite: null,
+  aiOrganize: null,
   syncSpaces: {},
   syncUnauthorized: false,
   settingsOpen: false,
@@ -817,6 +982,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   bookmarks: [],
   readonlyPaths: {},
   focusMode: false,
+  quietWriting: false,
   typewriterMode: false,
   sourceMode: false,
   pinned: [],
@@ -891,6 +1057,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (get().activeSpaceId !== spaceId) {
       set({
         activeSpaceId: spaceId,
+        aiOrganize: null,
         tree: [],
         page: null,
         outline: [],
@@ -1239,7 +1406,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     try {
       const created = await ipc.vaultCreatePage(spaceId, parent, null);
       await get().refreshTree();
-      await get().openPage(created.path);
+      await get().openPage(created.path, { selectNewTitle: true });
     } catch (error) {
       const payload = await isIpcError(error);
       get().toast(payload?.message ?? "新建页面失败", "error");
@@ -1279,6 +1446,123 @@ export const useAppStore = create<AppStore>((set, get) => ({
       },
     });
   },
+
+  importFiles: async () => {
+    const state = get();
+    const spaceId = state.activeSpaceId;
+    if (!spaceId) return;
+    const parent = state.page ? dirname(state.page.path) : null;
+    let sources: Awaited<ReturnType<typeof pickImportFiles>>;
+    try {
+      sources = await pickImportFiles();
+    } catch (error) {
+      const payload = await isIpcError(error);
+      state.toast(payload?.message ?? "无法打开文件选择器", "error");
+      return;
+    }
+    if (!sources.length) return;
+    await get().flushSave();
+    let first: ImportedPage | null = null;
+    let importedCount = 0;
+    let warningCount = 0;
+    const failures: string[] = [];
+    for (const source of sources) {
+      try {
+        const page = source.path
+          ? await ipc.vaultImportPath(spaceId, parent, source.path)
+          : source.dataBase64 != null
+            ? await ipc.vaultImportFileData(spaceId, parent, source.name, source.dataBase64)
+            : null;
+        if (!page) continue;
+        if (!first) first = page;
+        importedCount += 1;
+        if (page.warning) warningCount += 1;
+      } catch (error) {
+        const payload = await isIpcError(error);
+        failures.push(`${source.name}${payload?.message ? `：${payload.message}` : ""}`);
+      }
+    }
+    await get().refreshTree();
+    if (first) await get().openPage(first.path);
+    if (failures.length) {
+      get().toast(
+        `导入失败：${failures[0]}${failures.length > 1 ? ` 等 ${failures.length} 项` : ""}`,
+        "error",
+      );
+    } else if (importedCount > 0) {
+      const summary =
+        importedCount === 1 && first
+          ? `已导入为页面：${first.title}`
+          : `已导入 ${importedCount} 篇页面`;
+      get().toast(
+        warningCount > 0 ? `${summary}（${warningCount} 篇未能提取正文，原文已保留）` : summary,
+        warningCount > 0 ? "info" : "success",
+      );
+    }
+  },
+
+  importLink: () => {
+    const state = get();
+    const spaceId = state.activeSpaceId;
+    if (!spaceId) return;
+    const parent = state.page ? dirname(state.page.path) : null;
+    state.askText({
+      title: "保存链接为页面",
+      initial: "",
+      confirmLabel: "保存",
+      placeholder: "https://example.com/article",
+      onSubmit: async (value) => {
+        const url = value.trim();
+        if (!/^https?:\/\//i.test(url)) {
+          get().toast("请输入有效的 http(s) 链接", "error");
+          return;
+        }
+        try {
+          await get().flushSave();
+          const page = await ipc.vaultImportLink(spaceId, parent, url);
+          await get().refreshTree();
+          await get().openPage(page.path);
+          get().toast(`已保存为页面：${page.title}`, "success");
+        } catch (error) {
+          const payload = await isIpcError(error);
+          get().toast(payload?.message ?? "保存链接失败", "error");
+        }
+      },
+    });
+  },
+
+  openAiOrganize: (paths) => {
+    const state = get();
+    const spaceId = state.activeSpaceId;
+    if (!spaceId) return;
+    const candidates =
+      paths ??
+      (state.selectedPaths.length > 0
+        ? state.selectedPaths
+        : state.page
+          ? [state.page.path]
+          : []);
+    const seen = new Set<string>();
+    const pagePaths = candidates.filter((path) => {
+      const lower = path.toLowerCase();
+      if (!lower.endsWith(".md") && !lower.endsWith(".markdown")) return false;
+      if (lower.endsWith(".db.md")) return false;
+      if (seen.has(path)) return false;
+      seen.add(path);
+      return true;
+    });
+    if (!pagePaths.length) {
+      state.toast("请先选择至少一篇要整理的页面", "info");
+      return;
+    }
+    if (pagePaths.length > 12) {
+      state.toast("一次最多整理 12 篇页面，请减少选择", "info");
+      return;
+    }
+    set({ aiOrganize: { spaceId, paths: pagePaths } });
+  },
+
+  closeAiOrganize: () => set({ aiOrganize: null }),
 
   renameEntry: (path) => {
     const current = basename(path);
@@ -1353,7 +1637,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           const affectsOpen = Boolean(
             page && (page.path === path || page.path.startsWith(`${path}/`)),
           );
-          await ipc.vaultTrash(spaceId, path);
+          const trashed = await ipc.vaultTrash(spaceId, path);
           const clearsPath = (value: string | null) =>
             Boolean(
               value &&
@@ -1376,7 +1660,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           }
           persistLayoutSoon();
           await get().refreshTree();
-          get().toast("已移到最近删除", "info");
+          get().toast("已移到最近删除", "info", undoTrash(spaceId, [basename(trashed)]));
         } catch (error) {
           const payload = await isIpcError(error);
           get().toast(payload?.message ?? "删除失败", "error");
@@ -1489,6 +1773,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
       saveTimer = null;
       void get().flushSave();
     }, 700);
+    scheduleDraftPersist();
+  },
+
+  flushDraft: () => {
+    persistDraftNow();
   },
 
   flushSave: async () => {
@@ -1515,6 +1804,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
       try {
         const disk = await ipc.vaultRead(activeSpaceId, page.path);
         editSeq += 1;
+        removeDraft(activeSpaceId, page.path);
+        clearMissingNotice(activeSpaceId, page.path);
         set((s) =>
           s.page
             ? {
@@ -2642,37 +2933,51 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const state = get();
     const spaceId = state.activeSpaceId;
     const page = state.page;
-    if (!spaceId || !page) return;
+    if (!spaceId || !page || state.whiteboard || state.readonlyPaths[page.path]) return;
     if (page.path.toLowerCase().endsWith(".db.md")) {
       state.toast("数据库页面暂不支持插入白板", "info");
       return;
     }
+    const stillEditing = () => {
+      const active = get();
+      return active.activeSpaceId === spaceId && active.activePaneId === state.activePaneId &&
+        active.page?.path === page.path && !active.sourceMode && !active.whiteboard && !active.readonlyPaths[page.path];
+    };
     try {
       await get().flushSave();
+      if (!stillEditing()) return;
       const name = title?.trim() || "白板";
       const data = await ipc.whiteboardCreate(spaceId, page.path, name);
+      if (!stillEditing()) {
+        state.toast("编辑位置已切换，白板已保存在 " + data.spacePath, "info");
+        return;
+      }
       if (!insertImageToEditor(data.src, name)) {
         state.toast("无法插入白板图片，请退出源码模式后重试", "error");
         return;
       }
       await get().flushSave();
       await get().refreshTree();
-      set({ whiteboard: { data, pagePath: page.path } });
-      get().toast(`已创建白板：${data.spacePath}`);
+      if (!stillEditing()) return;
+      set({ whiteboard: { data, spaceId, pagePath: page.path } });
     } catch (error) {
       const payload = await isIpcError(error);
       get().toast(payload?.message ?? "新建白板失败", "error");
     }
   },
 
-  openWhiteboard: async (spacePath) => {
+  openWhiteboard: async (spacePath, anchor) => {
     const state = get();
     const spaceId = state.activeSpaceId;
-    if (!spaceId) return;
+    const pagePath = state.page?.path;
+    if (!spaceId || !pagePath || state.whiteboard || state.readonlyPaths[pagePath]) return;
     try {
       await state.flushSave();
       const data = await ipc.whiteboardLoad(spaceId, spacePath);
-      set({ whiteboard: { data, pagePath: get().page?.path ?? "" } });
+      const active = get();
+      if (active.activeSpaceId !== spaceId || active.page?.path !== pagePath || active.whiteboard ||
+          active.readonlyPaths[pagePath] || active.sourceMode || (anchor && !anchor.isConnected)) return;
+      set({ whiteboard: { data, spaceId, pagePath, anchor } });
     } catch (error) {
       const payload = await isIpcError(error);
       get().toast(payload?.message ?? "打开白板失败", "error");
@@ -2680,11 +2985,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   closeWhiteboard: () => set({ whiteboard: null }),
-
-  setWhiteboardData: (data) => {
-    const current = get().whiteboard;
-    if (current) set({ whiteboard: { ...current, data } });
-  },
 
   toggleSelectedPath: (path) => {
     set((state) => {
@@ -2989,12 +3289,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
         const state = get();
         const spaceId = state.activeSpaceId;
         if (!spaceId) return;
-        let count = 0;
+        const ids: string[] = [];
         let failures = 0;
         for (const path of paths) {
           try {
-            await ipc.vaultTrash(spaceId, path);
-            count += 1;
+            ids.push(basename(await ipc.vaultTrash(spaceId, path)));
             const clearsPath = (value: string | null) =>
               Boolean(
                 value &&
@@ -3028,9 +3327,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
         get().clearSelection();
         get().toast(
           failures > 0
-            ? `已删除 ${count} 项，${failures} 项失败`
-            : `已移动 ${count} 项到最近删除`,
+            ? `已删除 ${ids.length} 项，${failures} 项失败`
+            : `已移动 ${ids.length} 项到最近删除`,
           failures > 0 ? "info" : "success",
+          undoTrash(spaceId, ids),
         );
       },
     });
@@ -3047,9 +3347,20 @@ export const useAppStore = create<AppStore>((set, get) => ({
     });
     const page = state.page;
     if (!page || !payload.paths.includes(page.path)) return;
-    if (page.dirty) return; // conflict detection happens on the next save
     const spaceId = state.activeSpaceId;
     if (!spaceId) return;
+    if (page.dirty) {
+      // Conflict detection happens on the next save. Still tell the user when
+      // the file disappeared so they are not surprised by a recreated page.
+      void ipc
+        .vaultRead(spaceId, page.path)
+        .then(() => clearMissingNotice(spaceId, page.path))
+        .catch(async (error) => {
+          const payload = await isIpcError(error);
+          if (payload?.code === "NOT_FOUND") showMissingNotice(spaceId, page.path);
+        });
+      return;
+    }
     void ipc
       .vaultRead(spaceId, page.path)
       .then((disk) => {
@@ -3065,9 +3376,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
             version: current.version + 1,
           },
         });
+        clearMissingNotice(spaceId, disk.path);
         get().toast("页面已在外部更新", "info");
       })
-      .catch(() => {});
+      .catch(async (error) => {
+        const payload = await isIpcError(error);
+        if (payload?.code === "NOT_FOUND") showMissingNotice(spaceId, page.path);
+      });
   },
 
   toggleExpanded: (path) => {
@@ -3158,10 +3473,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
     await get().openPage(target, { skipHistory: true });
   },
 
-  toast: (message, tone = "info") => {
+  toast: (message, tone = "info", action) => {
     const id = toastId();
-    set((s) => ({ toasts: [...s.toasts, { id, message, tone }].slice(-4) }));
-    setTimeout(() => get().dismissToast(id), 4200);
+    set((s) => ({ toasts: [...s.toasts, { id, message, tone, action }].slice(-4) }));
+    setTimeout(() => get().dismissToast(id), action ? 9000 : 4200);
   },
 
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),

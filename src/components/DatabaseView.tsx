@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 
 import { ipc, isIpcError } from "../lib/ipc";
+import { isImeComposing } from "../lib/keyboard";
 import { countWords } from "../lib/markdown";
 import {
   applyView,
@@ -181,6 +182,7 @@ function CellEditor({ definition, value, error, readOnly, onCommit }: CellProps)
           onChange={(event) => setDraft(event.target.value)}
           onBlur={commit}
           onKeyDown={(event) => {
+            if (isImeComposing(event)) return;
             if (event.key === "Enter") event.currentTarget.blur();
             else if (event.key === "Escape") {
               setDraft(text);
@@ -211,6 +213,7 @@ function CellEditor({ definition, value, error, readOnly, onCommit }: CellProps)
       onChange={(event) => setDraft(event.target.value)}
       onBlur={commit}
       onKeyDown={(event) => {
+        if (isImeComposing(event)) return;
         if (event.key === "Enter") event.currentTarget.blur();
         else if (event.key === "Escape") {
           setDraft(text);
@@ -1403,6 +1406,7 @@ export function DatabaseView() {
                   onChange={(event) => setFilterDraft(event.target.value)}
                   onBlur={commitFilterValue}
                   onKeyDown={(event) => {
+                    if (isImeComposing(event)) return;
                     if (event.key === "Enter") {
                       commitFilterValue();
                       event.currentTarget.blur();

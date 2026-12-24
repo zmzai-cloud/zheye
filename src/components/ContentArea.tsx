@@ -1,5 +1,6 @@
+import { SlidingPanel } from "./SlidingPanel";
 import { TravelGuide } from "./TravelGuide";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -11,9 +12,11 @@ import {
   X,
 } from "lucide-react";
 
+import { reducedMotion, settle } from "../lib/motion";
 import { replaceInPage, scrollToHeading } from "../lib/editorBridge";
 import { ipc, isIpcError, pickSavePath } from "../lib/ipc";
 import { displayName } from "../lib/markdown";
+import { isImeComposing } from "../lib/keyboard";
 import { useAppStore, type MenuItem } from "../store/app";
 import type { PageError, TreeNode } from "../lib/types";
 import { AiPanel } from "./AiPanel";
@@ -83,7 +86,6 @@ function Toolbar() {
   const title = pageStats.title || displayName(page.path);
   const status = page.saving ? "保存中…" : page.dirty ? "未保存" : "已保存";
   const readOnly = Boolean(readonlyPaths[page.path]);
-  const savedLabel = page.saving ? "保存中…" : page.dirty ? "未保存" : "已保存";
 
   const openTools = (event: React.MouseEvent<HTMLElement>) => {
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
@@ -185,7 +187,7 @@ function Toolbar() {
   };
 
   return (
-    <header className="doc-toolbar">
+    <header className="doc-toolbar" data-tauri-drag-region>
       <div className="toolbar-left">
         <button
           type="button"
@@ -236,9 +238,9 @@ function Toolbar() {
         <span
           className={`word-count${page.dirty || page.saving ? " is-dirty" : ""}`}
           title={status}
-          data-status={savedLabel}
+          data-status={status}
         >
-          {savedLabel} · {pageStats.wordCount.total} 字{readOnly ? " · 只读" : ""}
+          <span key={status} className="save-label">{status}</span>· {pageStats.wordCount.total} 字{readOnly ? " · 只读" : ""}
           {sourceMode ? " · 源码" : ""}
         </span>
         <button
@@ -484,6 +486,7 @@ function FindBar() {
           placeholder="在页面中查找"
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {
+            if (isImeComposing(event)) return;
             if (event.key === "Enter") {
               event.preventDefault();
               move(event.shiftKey ? -1 : 1);
@@ -515,6 +518,7 @@ function FindBar() {
           disabled={readOnly || sourceMode}
           onChange={(event) => setReplacement(event.target.value)}
           onKeyDown={(event) => {
+            if (isImeComposing(event)) return;
             if (event.key === "Enter") {
               event.preventDefault();
               applyReplace(false);
@@ -729,8 +733,6 @@ export function ContentArea() {
   const outline = useAppStore((s) => s.outline);
   const pageWidth = useAppStore((s) => s.pageWidth);
   const findOpen = useAppStore((s) => s.findOpen);
-  const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
-  const toggleSidebar = useAppStore((s) => s.toggleSidebar);
   const aiOpen = useAppStore((s) => s.aiOpen);
   const panes = useAppStore((s) => s.panes);
   const activePaneId = useAppStore((s) => s.activePaneId);
@@ -740,6 +742,34 @@ export function ContentArea() {
   const openPageInPane = useAppStore((s) => s.openPageInPane);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const [dropTarget, setDropTarget] = useState<SplitDropTarget>(null);
+
+  const assistantPanel = <SlidingPanel open={aiOpen} side="right"><AiPanel /></SlidingPanel>;
+  const lastDocument = useRef<{ path: string; version: number } | null>(null);
+  const path = page?.path;
+  const version = page?.version;
+  useLayoutEffect(() => {
+    const previous = lastDocument.current;
+    lastDocument.current = path && version != null ? { path, version } : null;
+    // Saving, renaming and reloading the same note should leave the paper still.
+    if (!previous || !path || previous.path === path || previous.version === version) return;
+    const sheet = document.getElementById("editor-scroll");
+    if (!sheet) return;
+    sheet.scrollTop = 0;
+    const reduced = reducedMotion();
+    if (reduced.matches) return;
+    const reveal = sheet.animate([
+      { opacity: 0.55, transform: "translateY(6px)" },
+      { opacity: 1, transform: "none" },
+    ], { duration: 175, easing: settle, id: "page-reveal" });
+    const stop = () => reveal.cancel();
+    reduced.addEventListener("change", stop);
+    sheet.addEventListener("pointerdown", stop);
+    return () => {
+      reduced.removeEventListener("change", stop);
+      sheet.removeEventListener("pointerdown", stop);
+      stop();
+    };
+  }, [path, version]);
 
   const isPageDrag = (event: React.DragEvent) =>
     event.dataTransfer.types.includes("application/x-tome-page");
@@ -821,7 +851,7 @@ export function ContentArea() {
 
   if (panes.length === 0) {
     return page ? (
-      <section className={`content-card${sidebarCollapsed ? " is-sidebar-collapsed" : ""}`}>
+      <section className="content-card">
         <Toolbar />
         <TravelGuide />
         <div className="content-body">
@@ -831,25 +861,13 @@ export function ContentArea() {
             {page?.path.toLowerCase().endsWith(".db.md") ? <DatabaseView /> : <PageEditor />}
             <PageFooter />
           </div>
-          {aiOpen && <AiPanel />}
+          {assistantPanel}
           {findOpen && <FindBar />}
         </div>
       </section>
     ) : (
-      <section
-        className={`content-card content-card-empty${sidebarCollapsed ? " is-sidebar-collapsed" : ""}`}
-      >
-        {sidebarCollapsed && (
-          <button
-            type="button"
-            className="sidebar-expand"
-            title="展开侧栏 (⌘\\)"
-            onClick={toggleSidebar}
-          >
-            <ListTree size={16} />
-          </button>
-        )}
-        <div className="content-body"><EmptyContent />{aiOpen && <AiPanel />}</div>
+      <section className="content-card content-card-empty">
+        <div className="content-body"><EmptyContent />{assistantPanel}</div>
       </section>
     );
   }
@@ -880,21 +898,11 @@ export function ContentArea() {
               {isActive ? (
                 page ? (
                   <section
-                    className={`content-card${sidebarCollapsed ? " is-sidebar-collapsed" : ""}${panes.length > 1 ? " is-split-active" : ""}`}
+                    className={`content-card${panes.length > 1 ? " is-split-active" : ""}`}
                   >
                     <Toolbar />
                     <TravelGuide />
                     <div className="content-body">
-                      {sidebarCollapsed && (
-                        <button
-                          type="button"
-                          className="sidebar-expand sidebar-expand-float"
-                          title="展开侧栏 (⌘\\)"
-                          onClick={toggleSidebar}
-                        >
-                          <ListTree size={16} />
-                        </button>
-                      )}
                       {OutlineOpen && outline.length > 0 && panes.length === 1 && (
                         <OutlinePanel />
                       )}
@@ -910,27 +918,17 @@ export function ContentArea() {
                         )}
                         <PageFooter />
                       </div>
-                      {aiOpen && <AiPanel />}
+                      {assistantPanel}
                       {findOpen && <FindBar />}
                     </div>
                   </section>
                 ) : (
                   <section
-                    className={`content-card content-card-empty${sidebarCollapsed ? " is-sidebar-collapsed" : ""}${panes.length > 1 ? " is-split-active" : ""}`}
+                    className={`content-card content-card-empty${panes.length > 1 ? " is-split-active" : ""}`}
                   >
-                    {sidebarCollapsed && (
-                      <button
-                        type="button"
-                        className="sidebar-expand"
-                        title="展开侧栏 (⌘\\)"
-                        onClick={toggleSidebar}
-                      >
-                        <ListTree size={16} />
-                      </button>
-                    )}
                     <div className="content-body">
                       {pageError ? <PageErrorState error={pageError} /> : <EmptyContent />}
-                      {aiOpen && <AiPanel />}
+                      {assistantPanel}
                     </div>
                   </section>
                 )

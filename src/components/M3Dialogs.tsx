@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 
 import { ipc, pickImageFiles } from "../lib/ipc";
+import { isImeComposing } from "../lib/keyboard";
 import { displayName, parseFrontmatter, splitFrontmatter } from "../lib/markdown";
 import { DEFAULT_SPACE_THEME, normalizeSpaceTheme } from "../lib/theme";
 import {
@@ -502,6 +503,7 @@ export function SettingsDialog() {
   const prefs = useAppStore((s) => s.prefs);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
   const updateAppearance = useAppStore((s) => s.updateAppearance);
+  const quietWriting = useAppStore((s) => s.quietWriting);
   const typewriterMode = useAppStore((s) => s.typewriterMode);
   const toggleTypewriter = useAppStore((s) => s.toggleTypewriter);
   const toggleFocusMode = useAppStore((s) => s.toggleFocusMode);
@@ -536,6 +538,7 @@ export function SettingsDialog() {
     if (!open || !capturingShortcut) return;
     document.documentElement.dataset.capturingShortcut = "1";
     const onKey = (event: KeyboardEvent) => {
+      if (isImeComposing(event)) return;
       event.preventDefault();
       event.stopPropagation();
       if (event.key === "Escape") {
@@ -845,6 +848,14 @@ export function SettingsDialog() {
           </section>
           <section className="settings-section">
             <h4>{t("专注与滚动")}</h4>
+            <div className="settings-row is-inline">
+              <span className="settings-label">{t("写作时淡化界面")}</span>
+              <button type="button" aria-label={t("写作时淡化界面")} aria-pressed={quietWriting}
+                className={`segmented-item${quietWriting ? " is-active" : ""}`}
+                onClick={() => useAppStore.setState({ quietWriting: !quietWriting })}>
+                {quietWriting ? t("已开启") : t("已关闭")}
+              </button>
+            </div>
             <div className="settings-row is-inline">
               <span className="settings-label">{t("打字机滚动")}</span>
               <button

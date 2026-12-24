@@ -48,6 +48,7 @@ fn mcp_stdio_lists_tools_and_operates_on_pages() {
         + "\n";
     let mut child = Command::new(env!("CARGO_BIN_EXE_zheye"))
         .arg("mcp")
+        .env_remove("ZHEYE_HOME")
         .env("TOME_HOME", home.join("tome"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

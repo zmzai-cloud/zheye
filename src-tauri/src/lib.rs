@@ -19,6 +19,7 @@ use zheye_core::error::ZheyeError;
 use zheye_core::export;
 use zheye_core::history::{self, HistoryEntry, HistorySnapshot};
 use zheye_core::i18n;
+use zheye_core::import::{self, ImportedPage};
 use zheye_core::links::{self, PageLinks};
 use zheye_core::memory::{self, AskHistoryTurn, MemoryClient};
 use zheye_core::pins;
@@ -35,6 +36,8 @@ use zheye_core::whiteboard::{self, WhiteboardData};
 
 mod auth_store;
 mod local_ai;
+#[cfg(target_os = "macos")]
+mod titlebar;
 
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -1021,6 +1024,186 @@ fn ai_action_cancel(state: State<'_, AppState>, request_id: String) -> IpcResult
     }
 }
 
+fn organize_sources(root: &Path, paths: &[String]) -> IpcResult<Vec<local_ai::OrganizeSource>> {
+    if paths.is_empty() {
+        return Err(IpcError {
+            code: "VALIDATION".into(),
+            message: "请先选择至少一篇页面".into(),
+            current_hash: None,
+            conflict_path: None,
+        });
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut sources = Vec::new();
+    for path in paths {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        if path.to_ascii_lowercase().ends_with(".db.md") {
+            return Err(IpcError {
+                code: "VALIDATION".into(),
+                message: "数据库页面暂不支持作为整理资料".into(),
+                current_hash: None,
+                conflict_path: None,
+            });
+        }
+        let page = vault::read_page(root, path)?;
+        sources.push(local_ai::OrganizeSource {
+            path: page.path.clone(),
+            title: vault::page_title(&page.content),
+            content: page.content,
+        });
+        if sources.len() > local_ai::MAX_ORGANIZE_SOURCES {
+            return Err(IpcError {
+                code: "VALIDATION".into(),
+                message: "一次最多整理 12 篇页面".into(),
+                current_hash: None,
+                conflict_path: None,
+            });
+        }
+    }
+    Ok(sources)
+}
+
+#[tauri::command]
+fn ai_organize_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request_id: String,
+    space_id: String,
+    paths: Vec<String>,
+    instruction: String,
+    mode: String,
+) -> IpcResult<()> {
+    let instruction = instruction.trim().to_string();
+    if instruction.is_empty() {
+        return Err(IpcError {
+            code: "VALIDATION".into(),
+            message: "请先写一句想怎么整理".into(),
+            current_hash: None,
+            conflict_path: None,
+        });
+    }
+    let mode = if mode == "html" { "html" } else { "doc" };
+    let entry = state.space_entry(&space_id)?;
+    let root = PathBuf::from(&entry.path);
+    let space_name = entry.name.clone();
+    let sources = organize_sources(&root, &paths)?;
+    let config_dir = state.config_dir.clone();
+    let app_handle = app.clone();
+    let request_for_task = request_id.clone();
+    if local_ai::is_available(&config_dir) {
+        let prompt = local_ai::build_organize_prompt(&space_name, &instruction, &sources, mode);
+        let handle = tauri::async_runtime::spawn(async move {
+            let emit = |event: &str, data: serde_json::Value| {
+                let _ = app_handle.emit(
+                    "ai-organize://stream",
+                    AiActionPayload {
+                        request_id: request_for_task.clone(),
+                        event: event.to_string(),
+                        data,
+                    },
+                );
+            };
+            let result = local_ai::run_headless(&config_dir, &prompt, |text| {
+                emit("delta", serde_json::json!({ "text": text }));
+            })
+            .await;
+            match result {
+                Ok(_) => emit("done", serde_json::json!({ "llmDisabled": false })),
+                Err(message) => emit(
+                    "error",
+                    serde_json::json!({ "code": "LOCAL_AI_ERROR", "message": message }),
+                ),
+            }
+            {
+                let state = app_handle.state::<AppState>();
+                let Ok(mut actions) = state.ai_actions.lock() else {
+                    return;
+                };
+                actions.remove(&request_for_task);
+            }
+        });
+        let mut actions = state.lock(&state.ai_actions)?;
+        if let Some(previous) = actions.remove(&request_id) {
+            previous.abort();
+        }
+        actions.insert(request_id, handle);
+        return Ok(());
+    }
+
+    let pat = state.current_pat().ok_or_else(unauthenticated)?;
+    let selection = local_ai::build_organize_selection(&sources);
+    let remote_instruction = local_ai::build_organize_remote_instruction(&instruction, mode);
+    let client = MemoryClient::new(memory::default_memory_base(), pat).map_err(IpcError::from)?;
+    let handle = tauri::async_runtime::spawn(async move {
+        let emit = |event: &str, data: serde_json::Value| {
+            let _ = app_handle.emit(
+                "ai-organize://stream",
+                AiActionPayload {
+                    request_id: request_for_task.clone(),
+                    event: event.to_string(),
+                    data,
+                },
+            );
+        };
+        let result = client
+            .ai_action_stream(
+                "custom",
+                &selection,
+                Some(&space_name),
+                Some(&remote_instruction),
+                None,
+                |event| {
+                    let data = match event.event.as_str() {
+                        "error" => serde_json::json!({
+                            "code": "AI_ORGANIZE_ERROR",
+                            "message": event
+                                .data
+                                .get("message")
+                                .and_then(|value| value.as_str())
+                                .unwrap_or("AI 整理失败"),
+                        }),
+                        _ => event.data,
+                    };
+                    emit(&event.event, data);
+                },
+            )
+            .await;
+        if let Err(err) = result {
+            let ipc: IpcError = err.into();
+            emit(
+                "error",
+                serde_json::json!({ "code": ipc.code, "message": ipc.message }),
+            );
+        }
+        {
+            let state = app_handle.state::<AppState>();
+            let Ok(mut actions) = state.ai_actions.lock() else {
+                return;
+            };
+            actions.remove(&request_for_task);
+        }
+    });
+    let mut actions = state.lock(&state.ai_actions)?;
+    if let Some(previous) = actions.remove(&request_id) {
+        previous.abort();
+    }
+    actions.insert(request_id, handle);
+    Ok(())
+}
+
+#[tauri::command]
+fn ai_organize_cancel(state: State<'_, AppState>, request_id: String) -> IpcResult<bool> {
+    let mut actions = state.lock(&state.ai_actions)?;
+    if let Some(handle) = actions.remove(&request_id) {
+        handle.abort();
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
 #[tauri::command]
 fn vault_save_asset(
     state: State<'_, AppState>,
@@ -1108,6 +1291,87 @@ fn vault_import_image(
         conflict_path: None,
     })?;
     Ok(vault::save_asset(&root, &page_path, file_name, &bytes)?)
+}
+
+#[tauri::command]
+fn vault_import_path(
+    state: State<'_, AppState>,
+    space_id: String,
+    parent_rel: Option<String>,
+    path: String,
+) -> IpcResult<ImportedPage> {
+    let root = state.space_root(&space_id)?;
+    let source = PathBuf::from(&path);
+    let meta = std::fs::metadata(&source).map_err(|err| IpcError {
+        code: "IO".into(),
+        message: format!("无法读取文件：{err}"),
+        current_hash: None,
+        conflict_path: None,
+    })?;
+    if !meta.is_file() {
+        return Err(IpcError {
+            code: "VALIDATION".into(),
+            message: "请选择普通文件".into(),
+            current_hash: None,
+            conflict_path: None,
+        });
+    }
+    if meta.len() as usize > import::MAX_IMPORT_BYTES {
+        return Err(IpcError {
+            code: "VALIDATION".into(),
+            message: format!(
+                "文件过大（上限 {} MB）",
+                import::MAX_IMPORT_BYTES / 1024 / 1024
+            ),
+            current_hash: None,
+            conflict_path: None,
+        });
+    }
+    let file_name = source
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| IpcError {
+            code: "INVALID_NAME".into(),
+            message: "无法读取文件名".into(),
+            current_hash: None,
+            conflict_path: None,
+        })?;
+    let bytes = std::fs::read(&source).map_err(|err| IpcError {
+        code: "IO".into(),
+        message: format!("无法读取文件：{err}"),
+        current_hash: None,
+        conflict_path: None,
+    })?;
+    let page = import::import_file(&root, parent_rel.as_deref(), file_name, &bytes)?;
+    state.invalidate_index(&space_id);
+    Ok(page)
+}
+
+#[tauri::command]
+fn vault_import_file_data(
+    state: State<'_, AppState>,
+    space_id: String,
+    parent_rel: Option<String>,
+    file_name: String,
+    data_base64: String,
+) -> IpcResult<ImportedPage> {
+    let root = state.space_root(&space_id)?;
+    let page = import::import_base64(&root, parent_rel.as_deref(), &file_name, &data_base64)?;
+    state.invalidate_index(&space_id);
+    Ok(page)
+}
+
+#[tauri::command]
+fn vault_import_link(
+    state: State<'_, AppState>,
+    space_id: String,
+    parent_rel: Option<String>,
+    url: String,
+) -> IpcResult<ImportedPage> {
+    let root = state.space_root(&space_id)?;
+    let page = import::import_link(&root, parent_rel.as_deref(), &url)?;
+    state.invalidate_index(&space_id);
+    Ok(page)
 }
 
 #[tauri::command]
@@ -2360,6 +2624,9 @@ pub fn run() {
             vault_reveal,
             vault_export_page,
             vault_import_image,
+            vault_import_path,
+            vault_import_file_data,
+            vault_import_link,
             vault_follow_title,
             auth_status,
             auth_login,
@@ -2371,6 +2638,8 @@ pub fn run() {
             ask_cancel,
             ai_action_start,
             ai_action_cancel,
+            ai_organize_start,
+            ai_organize_cancel,
             agent_ipc_respond,
             sync_state,
             sync_preview,
@@ -2427,7 +2696,16 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building 折页");
-    app.run(|app_handle, event| match event {
+    #[cfg(target_os = "macos")]
+    let mut titlebar_observer = None;
+    app.run(move |app_handle, event| match event {
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Ready => {
+            titlebar_observer = app_handle
+                .get_webview_window("main")
+                .as_ref()
+                .and_then(titlebar::observe);
+        }
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Reopen {
             has_visible_windows,
@@ -2442,6 +2720,8 @@ pub fn run() {
             }
         }
         tauri::RunEvent::Exit => {
+            #[cfg(target_os = "macos")]
+            drop(titlebar_observer.take());
             if let Some(state) = app_handle.try_state::<AppState>() {
                 let config_dir = state.config_dir.clone();
                 let _ = std::fs::remove_file(agent_ipc::ipc_socket_path(&config_dir));

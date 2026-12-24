@@ -1,3 +1,4 @@
+import { SlidingPanel } from "./components/SlidingPanel";
 import { useEffect } from "react";
 
 import { CommandPalette } from "./components/CommandPalette";
@@ -14,6 +15,7 @@ import { GlobalReplaceDialog, TemplatesDialog } from "./components/M4Dialogs";
 import { MindMapDialog } from "./components/MindMapDialog";
 import { WhiteboardEditor } from "./components/WhiteboardEditor";
 import { AiWriteDialog } from "./components/AiWriteDialog";
+import { AiOrganizeDialog } from "./components/AiOrganizeDialog";
 import { applyStyleConfig } from "./lib/style";
 import { handleAgentRequest } from "./lib/agentBridge";
 import {
@@ -29,8 +31,9 @@ import {
   resolvedBindings,
   type ShortcutActionId,
 } from "./lib/shortcuts";
+import { isImeComposing } from "./lib/keyboard";
 import type { StylePayload } from "./lib/types";
-import { Sidebar } from "./components/Sidebar";
+import { Sidebar, SidebarToggle } from "./components/Sidebar";
 import { Toasts } from "./components/Toasts";
 import { Welcome } from "./components/Welcome";
 import { useAppStore } from "./store/app";
@@ -117,7 +120,9 @@ function useGlobalShortcuts() {
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       const store = useAppStore.getState();
-      if (store.aiWrite || document.documentElement.dataset.capturingShortcut === "1") return;
+      if (document.querySelector(".image-preview[open]")) return;
+      if (store.whiteboard || store.aiWrite || store.aiOrganize || document.documentElement.dataset.capturingShortcut === "1") return;
+      if (isImeComposing(event)) return;
       if (event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey) {
         if (event.code === "Equal") {
           event.preventDefault();
@@ -218,6 +223,7 @@ function useAgentBridge() {
 function useSaveOnLeave() {
   useEffect(() => {
     const flush = () => {
+      useAppStore.getState().flushDraft();
       void useAppStore.getState().flushSave();
     };
     const onVisibility = () => {
@@ -239,6 +245,35 @@ export default function App() {
   const activeSpaceId = useAppStore((s) => s.activeSpaceId);
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const focusMode = useAppStore((s) => s.focusMode);
+  const quietWriting = useAppStore((s) => s.quietWriting);
+
+  useEffect(() => {
+    if (!quietWriting || focusMode) return;
+    let last = -Infinity;
+    let timer: number | undefined;
+    const restore = () => {
+      last = -Infinity;
+      document.documentElement.classList.remove("is-typing");
+      window.clearTimeout(timer);
+    };
+    const typing = (event: Event) => {
+      if (!(event.target instanceof Element) || !event.target.closest(".tome-prose, .source-editor")) return;
+      const now = performance.now();
+      if (now - last < 850) document.documentElement.classList.add("is-typing");
+      last = now;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(restore, 1800);
+    };
+    document.addEventListener("input", typing, true);
+    document.addEventListener("focusout", restore);
+    document.addEventListener("pointerdown", restore, true);
+    return () => {
+      restore();
+      document.removeEventListener("input", typing, true);
+      document.removeEventListener("focusout", restore);
+      document.removeEventListener("pointerdown", restore, true);
+    };
+  }, [quietWriting, focusMode]);
 
   useEffect(() => {
     if (initStarted) return;
@@ -261,10 +296,13 @@ export default function App() {
   useEffect(() => {
     if (!focusMode) return;
     const onKey = (event: KeyboardEvent) => {
+      if (document.querySelector(".image-preview[open]")) return;
       if (event.key !== "Escape" || event.metaKey || event.ctrlKey || event.altKey) return;
       const store = useAppStore.getState();
       if (
+        store.whiteboard ||
         store.aiWrite ||
+        store.aiOrganize ||
         store.paletteOpen ||
         store.settingsOpen ||
         store.libraryOpen ||
@@ -287,6 +325,7 @@ export default function App() {
   useEffect(() => {
     if (!ready) return;
     const onBeforeUnload = () => {
+      useAppStore.getState().flushDraft();
       void useAppStore.getState().flushSave();
     };
     window.addEventListener("beforeunload", onBeforeUnload);
@@ -327,11 +366,12 @@ export default function App() {
       <a className="skip-link" href="#editor-scroll">
         跳到正文
       </a>
-      {!sidebarCollapsed && !focusMode && <Sidebar />}
+      {!focusMode && <SlidingPanel open={!sidebarCollapsed} side="left"><Sidebar /></SlidingPanel>}
       <main
         key={activeSpaceId ?? "no-space"}
         className={`main-area${sidebarCollapsed ? " is-sidebar-collapsed" : ""}`}
       >
+        {!focusMode && sidebarCollapsed && <SidebarToggle collapsed />}
         <ContentArea />
       </main>
       <CommandPalette />
@@ -345,6 +385,7 @@ export default function App() {
       <MindMapDialog />
       <WhiteboardEditor />
       <AiWriteDialog />
+      <AiOrganizeDialog />
       <PageCustomizeDialog />
       <div className="grain-overlay" aria-hidden="true" />
       <Toasts />

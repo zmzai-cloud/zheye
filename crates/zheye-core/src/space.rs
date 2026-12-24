@@ -129,14 +129,35 @@ pub fn default_config_dir() -> Result<PathBuf> {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .ok_or_else(|| ZheyeError::InvalidPath("HOME is not set".to_string()))?;
-    let home = PathBuf::from(home);
+    Ok(resolve_config_dir(Path::new(&home)))
+}
+
+fn config_has_data(dir: &Path) -> bool {
+    [
+        "spaces.json",
+        "prefs.json",
+        "tome.db",
+        "style.json",
+        "device-id",
+    ]
+    .iter()
+    .any(|name| dir.join(name).is_file())
+}
+
+/// Pick the config directory. Existing data always wins over a newly created
+/// `.zheye` directory, so upgrading from the former `.tome` layout never looks
+/// like a fresh install. When both directories contain data, the current
+/// `.zheye` location is used.
+pub fn resolve_config_dir(home: &Path) -> PathBuf {
     let legacy = home.join(".tome");
     let current = home.join(".zheye");
-    Ok(if legacy.is_dir() && !current.exists() {
+    if config_has_data(&current) {
+        current
+    } else if config_has_data(&legacy) || (legacy.is_dir() && !current.exists()) {
         legacy
     } else {
         current
-    })
+    }
 }
 
 pub fn registry_path(config_dir: &Path) -> PathBuf {
@@ -700,5 +721,35 @@ mod tests {
             vec!["b.md", "a.md"]
         );
         assert!(update_space_order(&config, &entry.id, vec!["../escape".into()]).is_err());
+    }
+
+    #[test]
+    fn config_dir_keeps_existing_legacy_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+
+        // Fresh install: the brand-new directory is used.
+        assert_eq!(resolve_config_dir(home), home.join(".zheye"));
+
+        // An old install keeps its `.tome` data even if an empty `.zheye`
+        // directory appears later.
+        fs::create_dir_all(home.join(".tome")).unwrap();
+        fs::write(home.join(".tome/spaces.json"), "{}").unwrap();
+        assert_eq!(resolve_config_dir(home), home.join(".tome"));
+        fs::create_dir_all(home.join(".zheye")).unwrap();
+        assert_eq!(resolve_config_dir(home), home.join(".tome"));
+
+        // Once `.zheye` has its own data it becomes the active config.
+        fs::write(home.join(".zheye/spaces.json"), "{}").unwrap();
+        assert_eq!(resolve_config_dir(home), home.join(".zheye"));
+    }
+
+    #[test]
+    fn config_dir_uses_legacy_populated_directory_without_current() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        fs::create_dir_all(home.join(".tome")).unwrap();
+        fs::write(home.join(".tome/prefs.json"), "{}").unwrap();
+        assert_eq!(resolve_config_dir(home), home.join(".tome"));
     }
 }

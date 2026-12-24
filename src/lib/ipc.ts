@@ -20,6 +20,8 @@ import type {
   DiffLine,
   HistoryEntry,
   HistorySnapshot,
+  ImportedPage,
+  ImportPick,
   IpcErrorPayload,
   LocalAiStatus,
   FavoritePage,
@@ -97,6 +99,79 @@ export async function pickImageFiles(): Promise<string[]> {
   });
   if (!result) return [];
   return Array.isArray(result) ? result : [result];
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(value: string): Uint8Array {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/** Pick documents for import. Desktop returns paths (read in Rust); browser reads bytes. */
+export async function pickImportFiles(): Promise<ImportPick[]> {
+  if (isTauri()) {
+    const result = await open({
+      title: "导入为页面",
+      multiple: true,
+      filters: [
+        {
+          name: "支持的资料",
+          extensions: ["md", "markdown", "txt", "pdf", "docx"],
+        },
+      ],
+    });
+    if (!result) return [];
+    return (Array.isArray(result) ? result : [result]).map((path) => ({
+      name: path.split(/[\\/]/).pop() ?? path,
+      path,
+    }));
+  }
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = true;
+    input.accept = ".md,.markdown,.txt,.pdf,.docx";
+    input.style.position = "fixed";
+    input.style.left = "-9999px";
+    input.style.opacity = "0";
+    document.body.appendChild(input);
+    let settled = false;
+    const finish = (sources: ImportPick[]) => {
+      if (settled) return;
+      settled = true;
+      input.remove();
+      resolve(sources);
+    };
+    input.addEventListener("change", async () => {
+      const files = Array.from(input.files ?? []);
+      if (!files.length) {
+        finish([]);
+        return;
+      }
+      try {
+        const sources: ImportPick[] = [];
+        for (const file of files) {
+          const buffer = await file.arrayBuffer();
+          sources.push({ name: file.name, dataBase64: bytesToBase64(new Uint8Array(buffer)) });
+        }
+        finish(sources);
+      } catch {
+        finish([]);
+      }
+    });
+    input.addEventListener("cancel", () => finish([]));
+    input.click();
+  });
 }
 
 export async function pickSavePath(
@@ -221,6 +296,30 @@ export const ipc = {
       pagePath,
       sourcePath,
     }),
+  vaultImportPath: (spaceId: string, parentRel: string | null, path: string) =>
+    call<ImportedPage>("vault_import_path", {
+      spaceId,
+      parentRel: parentRel ?? null,
+      path,
+    }),
+  vaultImportFileData: (
+    spaceId: string,
+    parentRel: string | null,
+    fileName: string,
+    dataBase64: string,
+  ) =>
+    call<ImportedPage>("vault_import_file_data", {
+      spaceId,
+      parentRel: parentRel ?? null,
+      fileName,
+      dataBase64,
+    }),
+  vaultImportLink: (spaceId: string, parentRel: string | null, url: string) =>
+    call<ImportedPage>("vault_import_link", {
+      spaceId,
+      parentRel: parentRel ?? null,
+      url,
+    }),
   vaultReveal: (spaceId: string, path: string) =>
     call<void>("vault_reveal", { spaceId, path }),
   vaultExportPage: (spaceId: string, path: string, destination: string) =>
@@ -258,6 +357,22 @@ export const ipc = {
       targetLang,
     }),
   aiActionCancel: (requestId: string) => call<boolean>("ai_action_cancel", { requestId }),
+  aiOrganizeStart: (
+    requestId: string,
+    spaceId: string,
+    paths: string[],
+    instruction: string,
+    mode: "doc" | "html",
+  ) =>
+    call<void>("ai_organize_start", {
+      requestId,
+      spaceId,
+      paths,
+      instruction,
+      mode,
+    }),
+  aiOrganizeCancel: (requestId: string) =>
+    call<boolean>("ai_organize_cancel", { requestId }),
   agentRespond: (
     requestId: string,
     result: unknown,
@@ -370,6 +485,15 @@ export async function onAiActionStream(
   return listen<AiActionStreamPayload>("ai://stream", (event) => handler(event.payload));
 }
 
+export async function onAiOrganizeStream(
+  handler: (payload: AiActionStreamPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen<AiActionStreamPayload>("ai-organize://stream", (event) =>
+    handler(event.payload),
+  );
+}
+
 export async function onSyncState(
   handler: (payload: SyncStatePayload) => void,
 ): Promise<UnlistenFn> {
@@ -423,6 +547,8 @@ const mockListeners: Array<(payload: VaultChange) => void> = [];
 const mockAskListeners: Array<(payload: AskStreamPayload) => void> = [];
 const mockAiActionListeners: Array<(payload: AiActionStreamPayload) => void> = [];
 const mockAiActionTimers = new Map<string, number[]>();
+const mockAiOrganizeListeners: Array<(payload: AiActionStreamPayload) => void> = [];
+const mockAiOrganizeTimers = new Map<string, number[]>();
 const mockStyleListeners: Array<(payload: StylePayload) => void> = [];
 let mockStyle: StyleConfig | null = null;
 
@@ -866,6 +992,107 @@ function mockParseImportValue(kind: string, raw: string): unknown {
   return text;
 }
 
+function mockImportTitleFromInstruction(instruction: string, fallback: string): string {
+  const quoted = /[「《"]([^」》"]+)[」》"]/.exec(instruction);
+  if (quoted && quoted[1].trim()) return quoted[1].trim();
+  return fallback;
+}
+
+function mockSanitizeFileName(name: string): string {
+  const cleaned = name.replace(/[\\/:*?"<>|\x00-\x1f]/g, " ").replace(/\s+/g, " ").trim().replace(/^[. ]+|[. ]+$/g, "");
+  return cleaned.slice(0, 80) || "未命名";
+}
+
+function mockUniquePagePath(
+  state: MockState,
+  parent: string,
+  title: string,
+): string {
+  let name = `${mockSanitizeFileName(title)}.md`;
+  let n = 2;
+  while (state.pages.has(parent ? `${parent}/${name}` : name)) {
+    name = `${mockSanitizeFileName(title)} ${n++}.md`;
+  }
+  return parent ? `${parent}/${name}` : name;
+}
+
+function mockSourceFooter(label: string): string {
+  return `\n\n---\n\n> 来源：${label} · 导入于 ${new Date().toLocaleString("zh-CN")}\n`;
+}
+
+function mockImportFileData(state: MockState, args: Record<string, unknown>): ImportedPage {
+  const parent = (args.parentRel as string | null) ?? "";
+  const rawName = String(args.fileName ?? "").trim();
+  const dataBase64 = String(args.dataBase64 ?? "");
+  const ext = (rawName.split(".").pop() ?? "").toLowerCase();
+  if (!rawName) throw { code: "INVALID_NAME", message: "文件名不能为空" };
+  if (!["md", "markdown", "txt", "pdf", "docx"].includes(ext)) {
+    throw { code: "INVALID_NAME", message: `暂不支持 .${ext || "?"} 文件（支持 Markdown、TXT、PDF、DOCX）` };
+  }
+  if (dataBase64.length > 90 * 1024 * 1024) {
+    throw { code: "VALIDATION", message: "文件过大（上限 64 MB）" };
+  }
+  const bytes = base64ToBytes(dataBase64);
+  const text = new TextDecoder("utf-8").decode(bytes);
+  const stem = rawName.replace(/\.[^.]+$/, "") || "导入资料";
+  const title = mockSanitizeFileName(stem);
+  const path = mockUniquePagePath(state, parent, title);
+  const actualTitle = path.split("/").pop()!.replace(/\.md$/, "");
+  const meta = [
+    "zheye-source: file",
+    `zheye-source-name: ${rawName}`,
+    `zheye-source-file: .tome/imports/mock-${Date.now()}/${rawName}`,
+    `zheye-imported-at: ${new Date().toISOString()}`,
+  ];
+  let body = "";
+  let warning: string | null = null;
+  if (ext === "md" || ext === "markdown") {
+    const parsed = mockParseFrontmatter(text);
+    const existing = parsed.lines.slice();
+    for (const line of meta) {
+      const key = line.split(":")[0].trim();
+      if (!existing.some((item) => item.split(":")[0].trim() === key)) existing.push(line);
+    }
+    const originalBody = parsed.body.replace(/^\n+/, "").trimEnd();
+    const withTitle = /^#\s+/m.test(originalBody) ? originalBody : `# ${actualTitle}\n\n${originalBody}`;
+    body = `---\n${existing.join("\n")}\n---\n${withTitle}${mockSourceFooter("`" + rawName + "`")}`;
+  } else if (ext === "txt") {
+    body = `---\n${meta.join("\n")}\n---\n# ${actualTitle}\n\n${text.trim() || "（文件内容为空）"}${mockSourceFooter("`" + rawName + "`")}`;
+  } else {
+    warning = `未能自动提取正文：浏览器预览不解析 ${ext.toUpperCase()} 文件`;
+    body = `---\n${meta.join("\n")}\n---\n# ${actualTitle}\n\n> ${warning}。原始文件已保留。${mockSourceFooter("`" + rawName + "`")}`;
+  }
+  const hash = mockHash(body);
+  state.pages.set(path, { content: body, hash });
+  mockEmit([path]);
+  return { path, title: actualTitle, kind: "file", warning, originalPath: `.tome/imports/mock/${rawName}` };
+}
+
+function mockImportLink(state: MockState, args: Record<string, unknown>): ImportedPage {
+  const parent = (args.parentRel as string | null) ?? "";
+  const raw = String(args.url ?? "").trim();
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw { code: "INVALID_NAME", message: "请输入有效的 http(s) 链接" };
+  }
+  if (!["http:", "https:"].includes(url.protocol) || !url.hostname) {
+    throw { code: "INVALID_NAME", message: "请输入有效的 http(s) 链接" };
+  }
+  const host = url.hostname.replace(/^www\./, "");
+  const tail = url.pathname.replace(/^\/+|\/+$/g, "").split("/").pop() ?? "";
+  const title = tail ? `${host} · ${tail}`.slice(0, 60) : host;
+  const path = mockUniquePagePath(state, parent, title);
+  const actualTitle = path.split("/").pop()!.replace(/\.md$/, "");
+  const normalized = url.toString();
+  const body = `---\nzheye-source: link\nzheye-source-url: ${normalized}\nzheye-imported-at: ${new Date().toISOString()}\n---\n# ${actualTitle}\n\n> 来源链接：[${normalized}](${normalized})\n\n保存于折页，可继续补充要点或使用 AI 整理。${mockSourceFooter("<" + normalized + ">")}`;
+  const hash = mockHash(body);
+  state.pages.set(path, { content: body, hash });
+  mockEmit([path]);
+  return { path, title: actualTitle, kind: "link", warning: null, originalPath: null };
+}
+
 async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
   const state = mockSpaces.get(String(args.spaceId)) ?? ensureMock();
   const ok = <R>(value: R) => value as unknown as T;
@@ -1184,6 +1411,12 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
     }
     case "vault_import_image":
       throw { code: "NOT_IMPLEMENTED", message: "browser preview cannot import local images" };
+    case "vault_import_path":
+      throw { code: "NOT_IMPLEMENTED", message: "浏览器预览请直接选择文件导入" };
+    case "vault_import_file_data":
+      return ok(mockImportFileData(state, args));
+    case "vault_import_link":
+      return ok(mockImportLink(state, args));
     case "search_query": {
       const q = String(args.query ?? "").toLowerCase();
       const hits: SearchHit[] = [];
@@ -1488,6 +1721,62 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
       const requestId = String(args.requestId ?? "");
       for (const timer of mockAiActionTimers.get(requestId) ?? []) window.clearTimeout(timer);
       mockAiActionTimers.delete(requestId);
+      return ok(true);
+    }
+    case "ai_organize_start": {
+      const requestId = String(args.requestId ?? "");
+      const paths = Array.isArray(args.paths) ? args.paths.map(String) : [];
+      const instruction = String(args.instruction ?? "").trim();
+      if (!paths.length) throw { code: "VALIDATION", message: "请先选择至少一篇页面" };
+      if (!instruction) throw { code: "VALIDATION", message: "请先写一句想怎么整理" };
+      const selected = paths.map((path) => {
+        const page = state.pages.get(path);
+        if (!page) throw { code: "NOT_FOUND", message: path };
+        const title = /^#\s+(.+)$/m.exec(page.content.replace(/^---[\s\S]*?\n---\n/, ""))?.[1]?.replace(/[*_`~]/g, "").trim() ?? path.split("/").pop()!.replace(/\.md$/, "");
+        return { path, title, page };
+      });
+      const fallback = selected[0]?.title ? `${selected[0].title}：思路整理` : "整理结果";
+      const title = `${mockImportTitleFromInstruction(instruction, fallback)}`.replace(/：思路整理$/, "");
+      const lines = [
+        `# ${title.includes("整理") ? title : title + "：整理"}`,
+        "",
+        `根据选中的 ${selected.length} 篇页面整理（${instruction}）：`,
+        "",
+        "## 核心内容",
+        "",
+        ...selected.slice(0, 4).map((item, index) => `- ${item.title} 的要点归纳 [${index + 1}]`),
+        "",
+        "## 说明",
+        "",
+        "以上内容由浏览器预览模拟生成，用于验证流式预览、保存页面与导出 HTML。",
+        "",
+        "## 来源",
+        "",
+        ...selected.map((item, index) => `[${index + 1}] ${item.path}`),
+        "",
+      ];
+      const output = lines.join("\n");
+      const emit = (event: string, data: Record<string, unknown>) => {
+        for (const handler of mockAiOrganizeListeners) handler({ requestId, event, data });
+      };
+      const cut1 = Math.ceil(output.length / 3);
+      const cut2 = Math.ceil((output.length * 2) / 3);
+      const timers = [
+        window.setTimeout(() => emit("delta", { text: output.slice(0, cut1) }), 35),
+        window.setTimeout(() => emit("delta", { text: output.slice(cut1, cut2) }), 80),
+        window.setTimeout(() => emit("delta", { text: output.slice(cut2) }), 125),
+        window.setTimeout(() => {
+          emit("done", { llmDisabled: false });
+          mockAiOrganizeTimers.delete(requestId);
+        }, 170),
+      ];
+      mockAiOrganizeTimers.set(requestId, timers);
+      return ok(undefined);
+    }
+    case "ai_organize_cancel": {
+      const requestId = String(args.requestId ?? "");
+      for (const timer of mockAiOrganizeTimers.get(requestId) ?? []) window.clearTimeout(timer);
+      mockAiOrganizeTimers.delete(requestId);
       return ok(true);
     }
     case "sync_state":
@@ -2067,6 +2356,16 @@ export function mockOnAiActionStream(
   return () => {
     const index = mockAiActionListeners.indexOf(handler);
     if (index >= 0) mockAiActionListeners.splice(index, 1);
+  };
+}
+
+export function mockOnAiOrganizeStream(
+  handler: (payload: AiActionStreamPayload) => void,
+): () => void {
+  mockAiOrganizeListeners.push(handler);
+  return () => {
+    const index = mockAiOrganizeListeners.indexOf(handler);
+    if (index >= 0) mockAiOrganizeListeners.splice(index, 1);
   };
 }
 

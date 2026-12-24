@@ -1,19 +1,35 @@
 // Browser-level UI smoke test for the Vite dev build with the mock IPC layer.
 // Run with: node scripts/smoke-ui.mjs  (requires `pnpm dev` to be running)
-import { mkdirSync } from "node:fs";
-import { chromium } from "playwright";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  disablePlaywrightFontWait,
+  findBaseUrl,
+  findBrowserExecutable,
+  wrapScreenshots,
+} from "./ui-harness.mjs";
 
-const base = process.env.TOME_UI_URL ?? "http://127.0.0.1:1420";
+// Playwright waits for `document.fonts.ready` without a bound before every
+// screenshot. Excalidraw can leave a web-font request pending in headless
+// Chromium, so the whiteboard screenshot occasionally hangs until the 30s
+// timeout. Skip Playwright's implicit wait and settle fonts with our own
+// bounded helper before each screenshot.
+disablePlaywrightFontWait();
+const { chromium } = await import("playwright");
+
+const base = await findBaseUrl();
 const outDir = process.env.TOME_SCREENSHOTS ? process.env.TOME_SCREENSHOTS + "/" : new URL("../screenshots/", import.meta.url).pathname;
 mkdirSync(outDir, { recursive: true });
 
-const executablePath = process.env.CHROME_PATH;
+const executablePath = findBrowserExecutable(chromium);
 const browser = await chromium.launch({ headless: true, executablePath });
 const context = await browser.newContext({
   viewport: { width: 1280, height: 820 },
   deviceScaleFactor: 1,
 });
 const page = await context.newPage();
+wrapScreenshots(page);
 const errors = [];
 page.on("console", (msg) => {
   if (msg.type() === "error") errors.push(`console: ${msg.text()}`);
@@ -245,8 +261,8 @@ await page.locator(".modal-actions .btn-danger").click();
 await page.waitForTimeout(500);
 await page.keyboard.press("Meta+K");
 await page.waitForSelector(".palette", { timeout: 2000 });
-await page.keyboard.type("资料库");
-await page.waitForTimeout(250);
+await page.locator(".palette-input-row input").fill("资料库");
+await page.locator(".palette-item.is-active", { hasText: "打开资料库" }).waitFor();
 await page.keyboard.press("Enter");
 await page.waitForSelector(".library-modal", { timeout: 3000 });
 await page.locator(".m3-tab", { hasText: "最近删除" }).click();
@@ -1098,6 +1114,7 @@ await page.waitForSelector(".ai-write-result.is-done", { timeout: 3000 });
 results.aiWriteResult = await page.locator(".ai-write-result").innerText();
 await page.screenshot({ path: `${outDir}m4-ai-write.png` });
 await page.locator(".ai-write-replace").click();
+await page.waitForFunction(() => !CSS.highlights || CSS.highlights.has("zheye-applied"));
 await page.waitForSelector(".ai-write-modal", { state: "detached", timeout: 2000 });
 await page.waitForTimeout(300);
 results.aiWriteReplaced = await page
@@ -1223,8 +1240,8 @@ if (await aiToggle.evaluate((el) => el.classList.contains("is-active")).catch(()
 }
 await page.keyboard.press("Meta+K");
 await page.waitForSelector(".palette", { timeout: 2000 });
-await page.keyboard.type("资料库");
-await page.waitForTimeout(250);
+await page.locator(".palette-input-row input").fill("资料库");
+await page.locator(".palette-item.is-active", { hasText: "打开资料库" }).waitFor();
 await page.keyboard.press("Enter");
 await page.waitForSelector(".library-modal", { timeout: 3000 });
 await page.locator(".m3-tab", { hasText: "卡片" }).click();
@@ -1277,8 +1294,8 @@ await page.waitForSelector(".page-decor.is-card .page-cover img", { timeout: 300
 await page.waitForTimeout(300);
 await page.keyboard.press("Meta+K");
 await page.waitForSelector(".palette", { timeout: 2000 });
-await page.keyboard.type("资料库");
-await page.waitForTimeout(250);
+await page.locator(".palette-input-row input").fill("资料库");
+await page.locator(".palette-item.is-active", { hasText: "打开资料库" }).waitFor();
 await page.keyboard.press("Enter");
 await page.waitForSelector(".library-modal", { timeout: 3000 });
 await page.locator(".m3-tab", { hasText: "卡片" }).click();
@@ -1292,12 +1309,12 @@ await page.waitForTimeout(200);
 // Create a page with a pair card embed through source mode.
 await page.keyboard.press("Meta+K");
 await page.waitForSelector(".palette", { timeout: 2000 });
-await page.keyboard.type("新建页面");
-await page.waitForTimeout(250);
+await page.locator(".palette-input-row input").fill("新建页面");
+await page.locator(".palette-item.is-active", { hasText: "新建页面" }).waitFor();
 await page.keyboard.press("Enter");
 await page.waitForFunction(
-  () => !document.querySelector(".doc-toolbar .crumb-current")?.textContent?.includes("测试卡片"),
-  { timeout: 4000 },
+  () => document.querySelector(".tree-page.is-active .tree-label")?.textContent?.startsWith("未命名"),
+  null, { timeout: 4000 },
 );
 await page.waitForTimeout(400);
 await page.keyboard.press("Meta+Shift+M");
@@ -1421,6 +1438,11 @@ await page.waitForTimeout(350);
 await firstRow.locator('input[type="date"]').fill("2026-12-25");
 await firstRow.locator('input[type="date"]').press("Enter");
 await page.waitForTimeout(500);
+// A find bar left open by an earlier page should not cover later controls.
+if (await page.locator(".find-bar").count()) {
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".find-bar", { state: "detached", timeout: 2000 });
+}
 // CSV import adds two rows.
 await page.locator(".db-actions .btn", { hasText: "导入 CSV" }).click();
 await page.waitForSelector(".db-io-panel", { timeout: 2000 });
@@ -1518,6 +1540,7 @@ await page.waitForTimeout(300);
 results.whiteboardInitialCount = await page.locator(".whiteboard-count").innerText();
 await page.waitForSelector(".whiteboard-modal .excalidraw", { timeout: 12000 });
 await page.waitForTimeout(600);
+await page.locator('.wb-actions [aria-label="导入 Mermaid"]').click();
 await page.locator(".whiteboard-mermaid-btn").click();
 await page.waitForFunction(
   () => document.querySelector(".whiteboard-status")?.textContent?.includes("已从 Mermaid 导入"),
@@ -1575,6 +1598,321 @@ await page.waitForTimeout(300);
 await runPaletteCommand("打印", "打印");
 results.exportPdfToast = await page.locator(".toasts").innerText();
 
+// Recreate the editor in a fresh browser context using only the saved Markdown.
+// The mock registry itself is intentionally in-memory.
+async function reopenInlineExample(content) {
+  const preview = await browser.newPage({ colorScheme: "dark" });
+  preview.setDefaultTimeout(5000);
+  preview.on("pageerror", err => errors.push(err.message));
+  preview.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
+  await preview.goto(base, { waitUntil: "networkidle" });
+  await preview.evaluate(async body => {
+    const { ipc, isTauri } = await import("/src/lib/ipc.ts");
+    if (isTauri()) throw Error("Expected browser mock");
+    const page = await ipc.vaultRead("sp_mock", "从这里开始.md");
+    await ipc.vaultWrite("sp_mock", page.path, body, page.hash);
+  }, content);
+  await preview.locator(".tree-page", { hasText: "从这里开始" }).click();
+  const first = preview.locator(".tome-prose p").first();
+  await first.getByText("本地优先", { exact: true }).waitFor();
+  if ((await first.innerText()) !== "折页是一个本地优先的个人 wiki：页面就是磁盘上的普通 Markdown 文件。")
+    throw Error("Inline Markdown leaked into the document");
+  const overlap = await first.locator("mark .annotation-wavy, .annotation-wavy mark").allTextContents();
+  if (overlap.join("") !== "wiki：件。" || await first.locator("strong mark, mark strong").count() !== 1)
+    throw Error("Highlight or annotation boundaries changed on reload");
+  return preview;
+}
+const wave = '<span data-annotation-style="wavy">';
+const original = "# 从这里开始\n\n==折页是一个**本地优先**的个人 " + wave +
+  "wiki：</span>==" + wave + "页面就是磁盘上的普通 Markdown 文==件。==</span>\n\n正文";
+const initial = await reopenInlineExample(original);
+await initial.locator(".tome-prose p").last().click();
+await initial.keyboard.press("Meta+ArrowDown");
+await initial.keyboard.insertText("已修改");
+await initial.keyboard.press("Meta+S");
+await initial.waitForFunction(async () => {
+  const { ipc } = await import("/src/lib/ipc.ts");
+  return (await ipc.vaultRead("sp_mock", "从这里开始.md")).content.includes("已修改");
+}, null, { timeout: 5000 });
+const savedBody = await initial.evaluate(async () => {
+  const { ipc } = await import("/src/lib/ipc.ts");
+  return (await ipc.vaultRead("sp_mock", "从这里开始.md")).content;
+});
+await initial.close();
+const reopened = await reopenInlineExample(savedBody);
+await reopened.getByText("正文已修改", { exact: true }).waitFor();
+// Check how Tiptap writes and reopens each pair, including HTML fallback
+// delimiters that need a browser DOM. Compare mark ranges, not only text.
+await reopened.locator(".tome-prose").first().evaluate(async element => {
+  const { serializeMarkdown } = await import("/src/lib/inlineMarks.ts");
+  const { prepareMarkdownForEditor } = await import("/src/lib/markdown.ts");
+  const { schema, markdown } = element.editor;
+  const types = ["bold", "italic", "strike", "underline", "link", "highlight", "tomeAnnotation"];
+  const mark = type => type === "link" ? { type, attrs: { href: "https://example.org/?a=1&b=2" } } : { type };
+  for (const a of types) {
+    for (const b of types) {
+      if (a === b) continue;
+      for (const ranges of [[[a], [a, b], [b]], [[a], [a, b], [a]], [[a, b], [a], [a, b]]]) {
+        const content = ranges.map((marks, i) => ({ type: "text", text: "甲乙丙"[i], marks: marks.map(mark) }));
+        const doc = schema.nodeFromJSON({ type: "doc", content: [{ type: "paragraph", content }] });
+        const raw = serializeMarkdown({ markdown, getJSON: () => doc.toJSON() });
+        const result = schema.nodeFromJSON(markdown.parse(prepareMarkdownForEditor(raw)));
+        if (!doc.eq(result)) throw Error(`Markdown round-trip changed ${a} + ${b}: ${raw}`);
+      }
+    }
+  }
+});
+await reopened.close();
+
+// v0.1.2 stability: external updates, conflict copies, clipboard, IME and
+// crash-draft recovery, all in a fresh mock context.
+const stability = await browser.newPage({
+  viewport: { width: 1280, height: 820 },
+  colorScheme: "light",
+});
+stability.setDefaultTimeout(8000);
+stability.on("pageerror", (err) => errors.push("stability: " + err.message));
+stability.on("console", (msg) => {
+  if (msg.type() === "error") errors.push("stability: " + msg.text());
+});
+await stability.context().grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => {});
+await stability.goto(base, { waitUntil: "networkidle" });
+await stability.waitForSelector(".app-shell", { timeout: 15000 });
+await stability.locator(".tree-page", { hasText: "从这里开始" }).click();
+await stability.waitForSelector(".tome-prose", { timeout: 5000 });
+await stability.waitForTimeout(300);
+
+// A clean page reloads when it changes on disk, without asking.
+await stability.evaluate(async () => {
+  const { ipc } = await import("/src/lib/ipc.ts");
+  const disk = await ipc.vaultRead("sp_mock", "从这里开始.md");
+  await ipc.vaultWrite("sp_mock", "从这里开始.md", "# 从这里开始\n\n外部更新内容", disk.hash);
+});
+await stability.waitForFunction(
+  () => document.querySelector(".tome-prose")?.textContent?.includes("外部更新内容"),
+  null,
+  { timeout: 5000 },
+);
+await stability.waitForFunction(
+  () => [...document.querySelectorAll(".toast")].some((toast) => toast.textContent?.includes("页面已在外部更新")),
+  null,
+  { timeout: 3000 },
+);
+results.externalUpdateReloaded = true;
+
+// Editing while the file changes externally must keep both versions.
+await stability.locator(".tome-prose").click();
+await stability.keyboard.press("Meta+ArrowDown");
+await stability.keyboard.type("冲突输入");
+await stability.evaluate(async () => {
+  const { ipc } = await import("/src/lib/ipc.ts");
+  const disk = await ipc.vaultRead("sp_mock", "从这里开始.md");
+  await ipc.vaultWrite("sp_mock", "从这里开始.md", "# 从这里开始\n\n第二次外部更新", disk.hash);
+});
+await stability.waitForFunction(
+  () => [...document.querySelectorAll(".toast")].some((toast) => toast.textContent?.includes("冲突副本")),
+  null,
+  { timeout: 6000 },
+);
+const conflictState = await stability.evaluate(async () => {
+  const { ipc } = await import("/src/lib/ipc.ts");
+  const original = await ipc.vaultRead("sp_mock", "从这里开始.md");
+  const copy = await ipc.vaultRead("sp_mock", "从这里开始 (冲突).md");
+  return {
+    originalHasExternal: original.content.includes("第二次外部更新"),
+    copyHasInput: copy.content.includes("冲突输入"),
+    activeLabel: document.querySelector(".tree-page.is-active .tree-label")?.textContent ?? "",
+    editorHasInput: document.querySelector(".tome-prose")?.textContent?.includes("冲突输入") ?? false,
+  };
+});
+if (
+  !conflictState.originalHasExternal ||
+  !conflictState.copyHasInput ||
+  !conflictState.activeLabel.includes("冲突") ||
+  !conflictState.editorHasInput
+) {
+  throw Error("Save conflict did not preserve both the external file and the edit");
+}
+results.conflictPreservedBoth = true;
+
+// Copying the editor selection exposes plain text to the clipboard.
+await stability.locator(".tome-prose").click();
+await stability.keyboard.press("Meta+A");
+await stability.keyboard.press("Meta+C");
+await stability.waitForTimeout(200);
+const copied = await stability.evaluate(() => navigator.clipboard.readText());
+if (!copied.includes("冲突输入")) throw Error("Editor copy did not reach the clipboard");
+results.copyText = true;
+
+// Pasting semantic HTML keeps bold, highlight and link marks.
+await stability.evaluate(() => {
+  const editor = document.querySelector(".tome-prose");
+  editor.focus();
+  const selection = window.getSelection();
+  const range = document.createRange();
+  range.selectNodeContents(editor);
+  range.collapse(false);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  const data = new DataTransfer();
+  data.setData(
+    "text/html",
+    '<p><strong>粘贴粗体</strong>与<mark>粘贴高亮</mark>和<a href="https://example.org/?a=1&amp;b=2">粘贴链接</a></p>',
+  );
+  data.setData("text/plain", "粘贴粗体与粘贴高亮和粘贴链接");
+  editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+});
+await stability.waitForTimeout(300);
+const pasted = await stability.evaluate(() => {
+  const editor = document.querySelector(".tome-prose");
+  return {
+    strong: Array.from(editor.querySelectorAll("strong")).map((el) => el.textContent),
+    marks: Array.from(editor.querySelectorAll("mark")).map((el) => el.textContent),
+    links: Array.from(editor.querySelectorAll("a")).map((el) => el.getAttribute("href")),
+  };
+});
+if (
+  !pasted.strong.includes("粘贴粗体") ||
+  !pasted.marks.includes("粘贴高亮") ||
+  !pasted.links.includes("https://example.org/?a=1&b=2")
+) {
+  throw Error("HTML paste lost formatting: " + JSON.stringify(pasted));
+}
+results.pasteFormatting = true;
+
+// IME composition Enter must not execute the highlighted command.
+await stability.keyboard.press("Meta+K");
+await stability.waitForSelector(".palette", { timeout: 2000 });
+await stability.locator(".palette-input-row input").fill("设置");
+await stability.evaluate(() => {
+  window.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key: "Enter",
+      code: "Enter",
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+});
+await stability.waitForTimeout(150);
+if (!(await stability.locator(".palette").isVisible())) {
+  throw Error("IME composition Enter executed a command palette item");
+}
+await stability.keyboard.press("Escape");
+results.imeCompositionGuard = true;
+
+// An unsaved draft survives a crash/reload and can be restored.
+const draftPath = await stability.evaluate(async () => {
+  const { ipc } = await import("/src/lib/ipc.ts");
+  const { writeDraft } = await import("/src/lib/drafts.ts");
+  const created = await ipc.vaultCreatePage("sp_mock", null, "草稿测试");
+  await ipc.vaultWrite("sp_mock", created.path, "# 草稿测试\n\n磁盘正文", created.hash);
+  const disk = await ipc.vaultRead("sp_mock", created.path);
+  writeDraft("sp_mock", created.path, {
+    content: "# 草稿测试\n\n草稿恢复正文",
+    baseHash: disk.hash,
+    savedAt: Date.now(),
+  });
+  return created.path;
+});
+await stability.locator(".tree-page", { hasText: "草稿测试" }).waitFor({ timeout: 3000 });
+await stability.locator(".tree-page", { hasText: "草稿测试" }).click();
+await stability.waitForSelector(".modal-card", { timeout: 3000 });
+if (!(await stability.locator(".modal-card").innerText()).includes("恢复未保存的草稿")) {
+  throw Error("Draft recovery dialog missing");
+}
+await stability.getByRole("button", { name: "恢复草稿" }).click();
+await stability.waitForFunction(
+  () => document.querySelector(".tome-prose")?.textContent?.includes("草稿恢复正文"),
+  null,
+  { timeout: 5000 },
+);
+await stability.waitForFunction(
+  async (path) => {
+    const { ipc } = await import("/src/lib/ipc.ts");
+    const { readDraft } = await import("/src/lib/drafts.ts");
+    const disk = await ipc.vaultRead("sp_mock", path);
+    return disk.content.includes("草稿恢复正文") && readDraft("sp_mock", path) === null;
+  },
+  draftPath,
+  { timeout: 5000 },
+);
+results.draftRecovered = true;
+
+// Real IME composition through CDP: commit text, undo and redo as one step.
+const cdp = await stability.context().newCDPSession(stability);
+await stability.locator(".tome-prose").click();
+await stability.keyboard.press("Meta+ArrowDown");
+await stability.keyboard.press("Enter");
+await cdp.send("Input.imeSetComposition", { text: "shu", selectionStart: 3, selectionEnd: 3 });
+await stability.waitForTimeout(60);
+await cdp.send("Input.imeSetComposition", { text: "输入法测试", selectionStart: 5, selectionEnd: 5 });
+await stability.waitForTimeout(60);
+await cdp.send("Input.insertText", { text: "输入法测试" });
+await stability.waitForFunction(
+  () => document.querySelector(".tome-prose")?.textContent?.includes("输入法测试"),
+  null,
+  { timeout: 3000 },
+);
+await stability.keyboard.press("Meta+Z");
+await stability.waitForFunction(
+  () => !document.querySelector(".tome-prose")?.textContent?.includes("输入法测试"),
+  null,
+  { timeout: 3000 },
+);
+await stability.keyboard.press("Meta+Shift+Z");
+await stability.waitForFunction(
+  () => document.querySelector(".tome-prose")?.textContent?.includes("输入法测试"),
+  null,
+  { timeout: 3000 },
+);
+results.imeCompositionUndo = true;
+
+// A failed save keeps the draft and offers a retry action.
+await stability.locator(".tome-prose").click();
+await stability.keyboard.press("Meta+ArrowDown");
+await stability.evaluate(async () => {
+  const { ipc } = await import("/src/lib/ipc.ts");
+  window.__smokeOrigVaultWrite = ipc.vaultWrite;
+  ipc.vaultWrite = async () => {
+    throw { code: "IO", message: "磁盘已满，保存失败" };
+  };
+});
+await stability.keyboard.type("保存失败");
+await stability.waitForFunction(
+  () => [...document.querySelectorAll(".toast")].some((toast) => toast.textContent?.includes("磁盘已满")),
+  null,
+  { timeout: 3000 },
+);
+const failedSave = await stability.evaluate(async (path) => {
+  const { readDraft } = await import("/src/lib/drafts.ts");
+  return {
+    retryLabel: document.querySelector(".toast-action")?.textContent ?? "",
+    draft: readDraft("sp_mock", path)?.content?.includes("保存失败") ?? false,
+  };
+}, draftPath);
+if (failedSave.retryLabel !== "重试" || !failedSave.draft) {
+  throw Error("Failed save did not retain a draft/retry action: " + JSON.stringify(failedSave));
+}
+await stability.evaluate(async () => {
+  const { ipc } = await import("/src/lib/ipc.ts");
+  ipc.vaultWrite = window.__smokeOrigVaultWrite;
+});
+await stability.locator(".toast-action").click();
+await stability.waitForFunction(
+  async (path) => {
+    const { ipc } = await import("/src/lib/ipc.ts");
+    const { readDraft } = await import("/src/lib/drafts.ts");
+    const disk = await ipc.vaultRead("sp_mock", path);
+    return disk.content.includes("保存失败") && readDraft("sp_mock", path) === null;
+  },
+  draftPath,
+  { timeout: 5000 },
+);
+results.saveRetryRecovered = true;
+await stability.close();
+
 // Replay is available to existing users, including those without a sample space.
 const tour = await browser.newPage({ viewport: { width: 900, height: 600 }, colorScheme: "dark" });
 tour.setDefaultTimeout(5000);
@@ -1623,6 +1961,256 @@ await guide.getByText("1 / 3").waitFor();
 if (await tour.locator(".space-pill:not(.space-add)").count() !== 2)
   throw Error("Replaying duplicated the sample space");
 await tour.close();
+
+// v0.2.0 lightweight import + AI organize (mock browser).
+{
+  const v020 = await browser.newPage({ viewport: { width: 1280, height: 820 } });
+  v020.setDefaultTimeout(6000);
+  v020.on("pageerror", (err) => errors.push("v020: " + err.message));
+  v020.on("console", (msg) => { if (msg.type() === "error") errors.push("v020: " + msg.text()); });
+  const fixtures = mkdtempSync(join(tmpdir(), "zheye-smoke-"));
+  try {
+    writeFileSync(
+      join(fixtures, "导入测试.md"),
+      "---\ntags: [测试]\ntitle: 导入测试\n---\n# 导入测试\n\n这是导入正文。\n\n- 要点一\n- 要点二\n",
+    );
+    writeFileSync(join(fixtures, "快速记录.txt"), "第一段纯文本。\n\n第二段纯文本。\n");
+    writeFileSync(join(fixtures, "坏文件.pdf"), "%PDF-1.4\nnot-a-real-pdf\n");
+    const waitToast = (text, timeout = 3000) =>
+      v020.waitForFunction(
+        (needle) => Array.from(document.querySelectorAll(".toast")).some((el) => el.textContent?.includes(needle)),
+        text,
+        { timeout },
+      );
+    await v020.goto(base, { waitUntil: "networkidle" });
+    await v020.waitForSelector(".app-shell", { timeout: 15000 });
+    await v020.waitForTimeout(250);
+
+    // Import markdown, txt and a broken PDF through the visible sidebar entry.
+    const chooserPromise = v020.waitForEvent("filechooser", { timeout: 4000 });
+    await v020.locator('.space-actions button[title="导入文件为页面…"]').click();
+    const chooser = await chooserPromise;
+    await chooser.setFiles([
+      join(fixtures, "导入测试.md"),
+      join(fixtures, "快速记录.txt"),
+      join(fixtures, "坏文件.pdf"),
+    ]);
+    await waitToast("已导入 3 篇页面");
+    await v020.waitForFunction(
+      () => document.querySelector(".tome-prose h1")?.textContent?.includes("导入测试"),
+      null,
+      { timeout: 5000 },
+    );
+    const treeLabels = await v020.locator(".tree-page .tree-label").allInnerTexts();
+    if (!["导入测试", "快速记录", "坏文件"].every((name) => treeLabels.includes(name))) {
+      throw Error("Import did not create pages: " + JSON.stringify(treeLabels));
+    }
+    const importedText = await v020.locator(".tome-prose").innerText();
+    if (!importedText.includes("这是导入正文") || !importedText.includes("来源：") || !importedText.includes("导入测试.md")) {
+      throw Error("Imported markdown page content missing: " + importedText.slice(0, 200));
+    }
+    await v020.locator(".tree-page", { hasText: "坏文件" }).click();
+    await v020.waitForFunction(
+      () => document.querySelector(".tome-prose")?.innerText.includes("未能自动提取正文"),
+      null,
+      { timeout: 4000 },
+    );
+    results.v020Import = { pages: treeLabels.length, fallbackPdf: true };
+    await v020.screenshot({ path: `${outDir}v020-import-fallback.png` });
+
+    // Save link as page through command palette; invalid links keep the prompt safe.
+    await v020.keyboard.press("Meta+K");
+    await v020.waitForSelector(".palette-input-row input");
+    await v020.locator(".palette-input-row input").fill("保存链接为页面");
+    await v020.waitForTimeout(150);
+    await v020.locator(".palette-item", { hasText: "保存链接为页面" }).first().click();
+    await v020.waitForSelector(".modal-card input.modal-input");
+    await v020.locator(".modal-card input.modal-input").fill("https://example.org/articles/local-first");
+    await v020.keyboard.press("Enter");
+    await waitToast("已保存为页面");
+    await v020.waitForFunction(
+      () => document.querySelector(".tome-prose h1")?.textContent?.includes("example.org"),
+      null,
+      { timeout: 4000 },
+    );
+    const linkText = await v020.locator(".tome-prose").innerText();
+    if (!linkText.includes("来源链接") || !linkText.includes("https://example.org/articles/local-first")) {
+      throw Error("Link page content missing: " + linkText.slice(0, 200));
+    }
+    await v020.keyboard.press("Meta+K");
+    await v020.locator(".palette-input-row input").fill("保存链接为页面");
+    await v020.waitForTimeout(150);
+    await v020.locator(".palette-item", { hasText: "保存链接为页面" }).first().click();
+    await v020.waitForSelector(".modal-card input.modal-input");
+    await v020.locator(".modal-card input.modal-input").fill("not a url");
+    await v020.keyboard.press("Enter");
+    await waitToast("请输入有效的 http(s) 链接");
+    results.v020Link = true;
+
+    // AI organize selected pages -> preview doc/HTML -> export -> save new page.
+    await v020.locator(".tree-row.tree-page", { hasText: "导入测试" }).first().click({ modifiers: ["Meta"] });
+    await v020.locator(".tree-row.tree-page", { hasText: "快速记录" }).first().click({ modifiers: ["Meta"] });
+    await v020.waitForSelector(".selection-bar");
+    if (!(await v020.locator(".selection-bar").innerText()).includes("AI 整理")) {
+      throw Error("Selection bar missing AI organize action");
+    }
+    await v020.locator(".selection-btn", { hasText: "AI 整理" }).click();
+    await v020.waitForSelector(".organize-modal");
+    const chips = await v020.locator(".organize-source-chip").allInnerTexts();
+    if (chips.length !== 2 || !chips.some((chip) => chip.includes("导入测试"))) {
+      throw Error("Organize sources wrong: " + JSON.stringify(chips));
+    }
+    await v020.locator(".organize-instruction").fill("帮我整理一下「导入测试」的思路，做成文档");
+    await v020.evaluate(async () => {
+      const { ipc } = await import("/src/lib/ipc.ts");
+      const start = ipc.aiOrganizeStart;
+      window.organizeCalls = 0;
+      ipc.aiOrganizeStart = (...args) => {
+        window.organizeCalls++;
+        return start(...args);
+      };
+    });
+    await v020.locator(".organize-instruction").press("Meta+Enter");
+    await v020.waitForSelector(".organize-progress", { timeout: 2000 });
+    results.v020OrganizeRunning = true;
+    await v020.waitForSelector(".organize-doc-preview", { timeout: 5000 });
+    await v020.waitForSelector(".organize-save", { timeout: 5000 });
+    await v020.waitForTimeout(120);
+    if (await v020.evaluate(() => window.organizeCalls) !== 1) throw Error("Duplicate organize request");
+    const organizePreview = await v020.locator(".organize-doc-preview").innerText();
+    if (!organizePreview.includes("核心内容") || !organizePreview.includes("[1]") || !organizePreview.includes("来源")) {
+      throw Error("Organize preview missing content: " + organizePreview.slice(0, 200));
+    }
+    await v020.locator(".organize-title-input").fill("整理结果测试");
+    const citationProbe = await v020.evaluate(async () => {
+      const { citationPreviewHtml } = await import("/src/lib/organize.ts");
+      const probe = document.createElement("div");
+      probe.innerHTML = citationPreviewHtml(
+        '<p>[1][2] [0][3] [[1]] <a href="#">[1]</a> <code>[1]</code></p><pre>[2]</pre>',
+        ['目录/a.md', '另一目录/a.md'],
+      );
+      return Array.from(probe.querySelectorAll("button"), (b) => b.title);
+    });
+    if (citationProbe.join(",") !== "目录/a.md,另一目录/a.md") throw Error("Citation boundaries incorrect");
+    const verifySource = async (trigger, path) => {
+      await trigger.click();
+      await v020.locator(".organize-return").waitFor();
+      const current = await v020.evaluate(async () => (await import("/src/store/app.ts")).useAppStore.getState().page?.path);
+      if (current !== path) throw Error("Wrong source: " + current);
+      await v020.locator(".organize-return").click();
+      if (await v020.locator(".organize-title-input").inputValue() !== "整理结果测试") throw Error("Lost preview title");
+    };
+    await verifySource(v020.locator(".organize-doc-preview .organize-citation").first(), "导入测试.md");
+    await verifySource(v020.locator(".organize-source-chip").nth(1), "快速记录.md");
+    await v020.locator(".organize-instruction").fill("没有提交的新要求");
+    if (await v020.locator(".organize-doc-preview h1").innerText() !== "整理结果测试") throw Error("Stale document H1");
+    await v020.locator('.organize-mode-btn[data-mode="html"]').click();
+    await v020.waitForSelector(".organize-html-preview");
+    if (await v020.locator(".organize-html-preview .tome-export h1").innerText() !== "整理结果测试") {
+      throw Error("HTML preview document missing");
+    }
+    await v020.evaluate(async () => {
+      const { ipc } = await import("/src/lib/ipc.ts");
+      const save = ipc.exportHtml;
+      ipc.exportHtml = (path, html) => {
+        window.exportedHtml = html;
+        return save(path, html);
+      };
+    });
+    await verifySource(v020.locator(".organize-html-preview").locator(".organize-citation").first(), "导入测试.md");
+    if (await v020.evaluate(() => window.organizeCalls) !== 1) throw Error("Source navigation regenerated result");
+    await v020.screenshot({ path: `${outDir}v020-ai-organize.png` });
+    await v020.locator(".organize-export").click();
+    await waitToast("已导出 HTML");
+    const exported = await v020.evaluate(() => window.exportedHtml);
+    if (!exported || exported.length < 500 || !exported.includes("<h1>整理结果测试</h1>") ||
+        !exported.includes("tome-export") || exported.includes("organize-citation")) {
+      throw Error("Standalone HTML must include the edited H1 without preview controls");
+    }
+    if (!(await v020.locator(".toast").last().innerText()).includes("整理结果测试.html")) {
+      throw Error("HTML export did not use the edited title");
+    }
+    await v020.evaluate(async () => {
+      const { ipc } = await import("/src/lib/ipc.ts");
+      const create = ipc.vaultCreatePage;
+      ipc.vaultCreatePage = async () => {
+        ipc.vaultCreatePage = create;
+        throw { code: "IO", message: "模拟页面创建失败" };
+      };
+    });
+    await v020.locator(".organize-save").click();
+    await v020.locator(".organize-error").waitFor();
+    await v020.locator(".organize-save").click();
+    await v020.waitForSelector(".organize-modal", { state: "detached", timeout: 4000 });
+    await waitToast("已保存为页面");
+    await v020.waitForFunction(
+      () => document.querySelector(".tome-prose h1")?.textContent?.includes("整理结果测试"),
+      null,
+      { timeout: 4000 },
+    );
+    const savedText = await v020.locator(".tome-prose").innerText();
+    if (!savedText.includes("核心内容") || !savedText.includes("来源：[1] 导入测试.md、[2] 快速记录.md") || !savedText.includes("由折页 AI 整理")) {
+      throw Error("Saved organized page content missing: " + savedText.slice(0, 300));
+    }
+    const savedMeta = await v020.evaluate(async () => {
+      const { useAppStore } = await import("/src/store/app.ts");
+      const { ipc } = await import("/src/lib/ipc.ts");
+      const state = useAppStore.getState();
+      const path = state.page?.path ?? "";
+      const page = await ipc.vaultRead("sp_mock", path);
+      return { path, content: page.content, selection: state.selectedPaths.length };
+    });
+    if (savedMeta.content.includes("没有提交的新要求") || !savedMeta.content.includes("要求：帮我整理一下")) {
+      throw Error("Organized page recorded the wrong instruction");
+    }
+    if (!savedMeta.path.includes("整理结果测试") || !savedMeta.content.startsWith("---\nai-organized: true\n") || savedMeta.selection !== 0) {
+      throw Error("Saved organized metadata unexpected: " + JSON.stringify({ path: savedMeta.path, selection: savedMeta.selection }));
+    }
+    results.v020Organize = { savedPath: savedMeta.path, htmlExport: true };
+
+    // Stop a running organize without touching existing pages.
+    const beforeCancelCount = await v020.locator(".tree-page").count();
+    await v020.locator(".tree-row.tree-page", { hasText: "快速记录" }).first().click({ modifiers: ["Meta"] });
+    await v020.waitForSelector(".selection-bar");
+    await v020.locator(".selection-btn", { hasText: "AI 整理" }).click();
+    await v020.waitForSelector(".organize-modal");
+    await v020.locator(".organize-instruction").fill("");
+    if (await v020.locator(".organize-start").isEnabled()) throw Error("Empty organize instruction enabled");
+    await v020.locator(".organize-instruction").fill("整理测试取消");
+    // Freeze the mock's 170 ms completion timer while Playwright checks actionability.
+    await v020.clock.install();
+    await v020.clock.pauseAt(new Date(Date.now() + 1000));
+    await v020.locator(".organize-start").click();
+    await v020.waitForSelector(".organize-stop", { timeout: 2000 });
+    await v020.locator(".organize-stop").click();
+    await v020.clock.runFor(250);
+    await v020.clock.resume();
+    await v020.waitForSelector(".organize-status-note", { timeout: 2000 });
+    if (!(await v020.locator(".organize-status-note").innerText()).includes("已停止整理")) {
+      throw Error("Organize stop note missing");
+    }
+    await v020.locator(".organize-close").click();
+    await v020.waitForSelector(".organize-modal", { state: "detached", timeout: 2000 });
+    if ((await v020.locator(".tree-page").count()) !== beforeCancelCount) {
+      throw Error("Canceled organize changed the page tree");
+    }
+    results.v020OrganizeCancel = true;
+
+    // Command palette exposes the same entry points.
+    await v020.keyboard.press("Meta+K");
+    await v020.locator(".palette-input-row input").fill("AI 整理当前页");
+    await v020.waitForTimeout(150);
+    if ((await v020.locator(".palette-item", { hasText: "AI 整理当前页 / 所选页面" }).count()) < 1) {
+      throw Error("Command palette missing AI organize");
+    }
+    await v020.keyboard.press("Escape");
+    await v020.locator('.space-actions button[title="导入文件为页面…"]').waitFor();
+    results.v020Commands = true;
+  } finally {
+    await v020.close().catch(() => {});
+    rmSync(fixtures, { recursive: true, force: true });
+  }
+}
 
 console.log(JSON.stringify({ results, errors }, null, 2));
 await browser.close();
