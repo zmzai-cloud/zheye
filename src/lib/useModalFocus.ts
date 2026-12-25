@@ -13,6 +13,8 @@ const FOCUSABLE = [
 function focusable(root: HTMLElement): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((element) => {
     if (element.getAttribute("aria-hidden") === "true" || element.closest("[inert]")) return false;
+    // Buttons/inputs can opt out of sequential focus; menus keep focus on their trigger.
+    if (element.tabIndex < 0) return false;
     return element.getClientRects().length > 0;
   });
 }
