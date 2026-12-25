@@ -196,7 +196,7 @@ results.settingsApplied = await page.evaluate(() => {
 const settingsModal = page.locator(".settings-modal");
 await settingsModal.locator(".segmented-item", { hasText: "2 色" }).click();
 await page.waitForTimeout(250);
-results.themeColors = await settingsModal.locator(".theme-color-field input").count();
+results.themeColors = await settingsModal.locator(".theme-color-field .ui-color-trigger").count();
 await settingsModal.locator(".segmented-item", { hasText: /^暗$/ }).click();
 await page.waitForTimeout(300);
 results.themeDark = await page.evaluate(() => document.documentElement.dataset.spaceMode);
@@ -389,9 +389,10 @@ await page.keyboard.press("Enter");
 await page.waitForSelector(".tome-code-block", { timeout: 2000 });
 await page.locator(".tome-code-block .code-block-content").click();
 await page.keyboard.type("const n: number = 1;");
-await page.locator(".code-lang-select").selectOption("typescript");
+await page.locator(".code-lang-select").click();
+await page.locator('.ui-select-menu .ui-select-option[data-value="typescript"]').click();
 await page.waitForTimeout(300);
-results.codeLanguage = await page.locator(".code-lang-select").inputValue();
+results.codeLanguage = await page.locator(".code-lang-select").getAttribute("data-value");
 await page.locator(".code-copy-btn").click();
 await page.waitForTimeout(200);
 await page.screenshot({ path: `${outDir}m3-code-callout.png` });
@@ -899,7 +900,7 @@ await page.keyboard.type("/mermaid");
 await page.waitForSelector(".slash-menu", { timeout: 2000 });
 await page.keyboard.press("Enter");
 await page.waitForSelector(".tome-code-block .code-lang-select", { timeout: 2500 });
-results.mermaidLanguage = await page.locator(".tome-code-block .code-lang-select").inputValue();
+results.mermaidLanguage = await page.locator(".tome-code-block .code-lang-select").getAttribute("data-value");
 await page.locator(".tome-code-block .code-mermaid-btn").click();
 await page.waitForTimeout(150);
 await page.locator(".tome-code-block .code-block-content").click();
@@ -1401,9 +1402,15 @@ await page.waitForTimeout(400);
 results.dbInitialBadge = await page.locator(".db-badge").first().innerText();
 await page.locator(".db-actions .btn", { hasText: "属性" }).first().click();
 await page.waitForSelector(".db-prop-panel", { timeout: 2000 });
+const selectCustom = async (trigger, value) => {
+  await trigger.click();
+  await page.locator(".ui-select-menu").waitFor({ timeout: 2000 });
+  await page.locator(`.ui-select-menu .ui-select-option[data-value="${value}"]`).click();
+  await page.locator(".ui-select-menu").waitFor({ state: "detached", timeout: 2000 });
+};
 const addProperty = async (name, type, extra) => {
   await page.locator(".db-prop-draft label").first().locator("input").fill(name);
-  await page.locator(".db-prop-draft select").first().selectOption(type);
+  await selectCustom(page.locator(".db-prop-draft .ui-select-trigger").first(), type);
   if (extra) await extra();
   await page.locator(".db-prop-draft .btn-primary").click();
   await page.waitForFunction(
@@ -1433,11 +1440,28 @@ await page.waitForTimeout(350);
 await firstRow.locator(".db-cell-input").nth(1).fill("100");
 await firstRow.locator(".db-cell-input").nth(1).press("Enter");
 await page.waitForTimeout(350);
-await firstRow.locator(".db-cell-select").selectOption("进行中");
+await selectCustom(firstRow.locator(".db-cell-select"), "进行中");
 await page.waitForTimeout(350);
-await firstRow.locator('input[type="date"]').fill("2026-12-25");
-await firstRow.locator('input[type="date"]').press("Enter");
+await firstRow.locator('input[data-type="date"]').fill("2026-12-25");
+await firstRow.locator('input[data-type="date"]').press("Enter");
 await page.waitForTimeout(500);
+const dateCellInput = firstRow.locator('input[data-type="date"]');
+await dateCellInput.fill("2026-13-99");
+await dateCellInput.press("Enter");
+await page.waitForTimeout(300);
+if ((await dateCellInput.inputValue()) === "2026-13-99") throw new Error("Invalid date accepted");
+if ((await dateCellInput.inputValue()) !== "2026-12-25") throw new Error("Invalid date did not revert");
+const dateTrigger = firstRow.locator(".ui-date-trigger");
+await dateTrigger.click();
+await page.locator(".ui-date-popover").waitFor({ timeout: 2000 });
+await page.waitForTimeout(80);
+const dateFocusIso = await page.locator(".ui-date-day:focus").getAttribute("data-iso");
+if (!dateFocusIso) throw new Error("Date picker did not focus a day");
+await page.keyboard.press("ArrowRight");
+const dateMovedIso = await page.locator(".ui-date-day:focus").getAttribute("data-iso");
+if (!dateMovedIso || dateMovedIso === dateFocusIso) throw new Error("Date picker keyboard navigation failed");
+await page.keyboard.press("Escape");
+await page.locator(".ui-date-popover").waitFor({ state: "detached", timeout: 2000 });
 // A find bar left open by an earlier page should not cover later controls.
 if (await page.locator(".find-bar").count()) {
   await page.keyboard.press("Escape");
@@ -1472,7 +1496,7 @@ await page.waitForTimeout(200);
 // Add all eight remaining view types.
 for (const type of ["board", "calendar", "gantt", "list", "gallery", "chart", "activity", "form"]) {
   const expectedBefore = await page.locator(".db-view-tab").count();
-  await page.locator(".db-add-view").selectOption(type);
+  await selectCustom(page.locator(".db-add-view"), type);
   await page.waitForFunction(
     (count) => document.querySelectorAll(".db-view-tab").length > count,
     expectedBefore,
@@ -1487,8 +1511,8 @@ await page.waitForSelector(".db-table", { timeout: 3000 });
 await page.waitForTimeout(300);
 results.dbViewChecks = {};
 results.dbViewChecks.table = await page.locator(".db-table").count();
-const dbGroup = page.locator(".db-query-bar label").nth(2).locator("select");
-if (await dbGroup.inputValue()) throw new Error("未分组的表格应显示「无」");
+const dbGroup = page.locator(".db-query-bar label").nth(2).locator(".ui-select-trigger");
+if (await dbGroup.getAttribute("data-value")) throw new Error("未分组的表格应显示「无」");
 const dbTitle = page.locator(".db-table textarea").first();
 const originalTitle = await dbTitle.inputValue();
 await dbTitle.fill("验收条件较长时应换行并完整显示".repeat(4));
@@ -1512,23 +1536,23 @@ for (let i = 0; i < viewNames.length; i += 1) {
 await page.locator(".db-view-tab").first().click();
 await page.waitForSelector(".db-table", { timeout: 3000 });
 await page.waitForTimeout(400);
-await page.locator(".db-query-bar label").nth(0).locator("select").selectOption("预算");
+await selectCustom(page.locator(".db-query-bar label").nth(0).locator(".ui-select-trigger"), "预算");
 await page.waitForTimeout(500);
 results.dbSortFirst = await page.locator(".db-table tbody tr").first().locator(".db-cell-input").first().inputValue();
 await page.locator(".db-dir-btn").click();
 await page.waitForTimeout(500);
 results.dbSortDescFirst = await page.locator(".db-table tbody tr").first().locator(".db-cell-input").first().inputValue();
-await page.locator(".db-query-bar label").nth(1).locator("select").first().selectOption("状态");
+await selectCustom(page.locator(".db-query-bar label").nth(1).locator(".ui-select-trigger").first(), "状态");
 await page.waitForTimeout(300);
-await page.locator(".db-query-bar label").nth(1).locator("select").nth(1).selectOption("equals");
+await selectCustom(page.locator(".db-query-bar label").nth(1).locator(".ui-select-trigger").nth(1), "equals");
 await page.locator(".db-filter-input").fill("完成");
 await page.locator(".db-filter-input").press("Enter");
 await page.waitForTimeout(500);
 results.dbFilterRowCount = await page.locator(".db-table tbody tr").count();
 results.dbFilterSummary = await page.locator(".db-footer-count").innerText();
-await page.locator(".db-query-bar label").nth(1).locator("select").first().selectOption("");
+await selectCustom(page.locator(".db-query-bar label").nth(1).locator(".ui-select-trigger").first(), "");
 await page.waitForTimeout(400);
-await page.locator(".db-query-bar label").nth(2).locator("select").selectOption("状态");
+await selectCustom(page.locator(".db-query-bar label").nth(2).locator(".ui-select-trigger"), "状态");
 await page.waitForTimeout(500);
 results.dbGroupRows = await page.locator(".db-group-row").allInnerTexts();
 results.dbFirstColumnWidthBefore = await page.locator(".db-table th").first().evaluate((el) => el.style.width);

@@ -20,6 +20,8 @@ import {
 import { ipc, isIpcError } from "../lib/ipc";
 import { isImeComposing } from "../lib/keyboard";
 import { countWords } from "../lib/markdown";
+import { Select } from "./Select";
+import { DatePickerCell, parseIsoDate } from "./DatePicker";
 import {
   applyView,
   computeDbRows,
@@ -140,21 +142,21 @@ function CellEditor({ wrap, definition, value, error, readOnly, onCommit }: Cell
   }
   if (definition.type === "select") {
     const options = definition.options ?? [];
+    const selectOptions = [
+      { value: "", label: "—" },
+      ...options.map((option) => ({ value: option, label: option })),
+      ...(text && !options.includes(text) ? [{ value: text, label: text }] : []),
+    ];
     return (
-      <select
+      <Select
         className="db-cell-select"
+        variant="cell"
+        ariaLabel="选择选项"
         value={text}
         disabled={readOnly}
-        onChange={(event) => void onCommit(event.target.value || null)}
-      >
-        <option value="">—</option>
-        {options.map((option) => (
-          <option key={option} value={option}>
-            {option}
-          </option>
-        ))}
-        {text && !options.includes(text) && <option value={text}>{text}</option>}
-      </select>
+        options={selectOptions}
+        onChange={(next) => void onCommit(next || null)}
+      />
     );
   }
   const commit = () => {
@@ -171,6 +173,19 @@ function CellEditor({ wrap, definition, value, error, readOnly, onCommit }: Cell
         return;
       }
       void onCommit(parsed);
+      return;
+    }
+    if (definition.type === "date") {
+      const trimmed = draft.trim();
+      if (!trimmed) {
+        void onCommit(null);
+        return;
+      }
+      if (!parseIsoDate(trimmed)) {
+        setDraft(text);
+        return;
+      }
+      void onCommit(trimmed);
       return;
     }
     if (definition.type === "multi-select") {
@@ -239,13 +254,24 @@ function CellEditor({ wrap, definition, value, error, readOnly, onCommit }: Cell
       </span>
     );
   }
+  if (definition.type === "date") {
+    return (
+      <DatePickerCell
+        value={draft}
+        disabled={readOnly}
+        onChange={setDraft}
+        onCommit={(next) => void onCommit(next)}
+        onBlur={commit}
+        onKeyDown={handleKey}
+      />
+    );
+  }
   return (
     <input
       className="db-cell-input"
-      type={definition.type === "date" ? "date" : definition.type === "number" ? "number" : "text"}
+      type={definition.type === "number" ? "number" : "text"}
       value={draft}
       disabled={readOnly}
-      placeholder={definition.type === "date" ? "YYYY-MM-DD" : undefined}
       onChange={(event) => setDraft(event.target.value)}
       onBlur={commit}
       onKeyDown={handleKey}
@@ -827,16 +853,16 @@ function FormView({
       <div className="db-form-toolbar">
         <label>
           选择记录
-          <select
+          <Select
+            ariaLabel="选择记录"
+            variant="compact"
             value={selected?.row.id ?? ""}
-            onChange={(event) => setSelectedId(event.target.value)}
-          >
-            {rows.map((entry) => (
-              <option key={entry.row.id} value={entry.row.id}>
-                {rowTitle(entry, properties)}
-              </option>
-            ))}
-          </select>
+            options={rows.map((entry) => ({
+              value: entry.row.id,
+              label: rowTitle(entry, properties),
+            }))}
+            onChange={setSelectedId}
+          />
         </label>
         {!readOnly && (
           <button type="button" className="btn btn-primary" onClick={onCreateRow}>
@@ -1345,40 +1371,38 @@ export function DatabaseView() {
           </div>
         ))}
         {!readOnly && (
-          <select
+          <Select
             className="db-add-view"
-            aria-label="添加视图"
+            variant="dashed"
+            ariaLabel="添加视图"
+            placeholder="+ 视图"
             value=""
-            onChange={(event) => {
-              const value = event.target.value as DbViewType | "";
-              event.target.value = "";
-              if (value) addView(value);
+            keepPlaceholder
+            hideChevron
+            options={VIEW_TYPES.map((type) => ({
+              value: type,
+              label: VIEW_LABELS[type],
+            }))}
+            onChange={(next) => {
+              if (next) addView(next as DbViewType);
             }}
-          >
-            <option value="">+ 视图</option>
-            {VIEW_TYPES.map((type) => (
-              <option key={type} value={type}>
-                {VIEW_LABELS[type]}
-              </option>
-            ))}
-          </select>
+          />
         )}
       </div>
       <div className="db-query-bar">
         <label>
           <ArrowDownUp size={13} /> 排序
-          <select
+          <Select
+            ariaLabel="排序字段"
+            variant="compact"
             value={sortProperty}
             disabled={readOnly}
-            onChange={(event) => setSortProperty(event.target.value)}
-          >
-            <option value="">无</option>
-            {columns.map(([name]) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
+            options={[
+              { value: "", label: "无" },
+              ...columns.map(([name]) => ({ value: name, label: name })),
+            ]}
+            onChange={setSortProperty}
+          />
           {sortProperty && (
             <button
               type="button"
@@ -1402,33 +1426,35 @@ export function DatabaseView() {
         </label>
         <label>
           <Filter size={13} /> 筛选
-          <select
+          <Select
+            ariaLabel="筛选字段"
+            variant="compact"
             value={filter?.property ?? ""}
             disabled={readOnly}
-            onChange={(event) => setFilterProperty(event.target.value)}
-          >
-            <option value="">无</option>
-            {columns.map(([name]) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
+            options={[
+              { value: "", label: "无" },
+              ...columns.map(([name]) => ({ value: name, label: name })),
+            ]}
+            onChange={setFilterProperty}
+          />
           {filter && (
             <>
-              <select
+              <Select
+                ariaLabel="筛选条件"
+                variant="compact"
                 value={filter.operator ?? "contains"}
                 disabled={readOnly}
-                onChange={(event) => setFilterOperator(event.target.value)}
-              >
-                <option value="contains">包含</option>
-                <option value="equals">等于</option>
-                <option value="notEquals">不等于</option>
-                <option value="empty">为空</option>
-                <option value="notEmpty">非空</option>
-                <option value="gt">&gt;</option>
-                <option value="lt">&lt;</option>
-              </select>
+                options={[
+                  { value: "contains", label: "包含" },
+                  { value: "equals", label: "等于" },
+                  { value: "notEquals", label: "不等于" },
+                  { value: "empty", label: "为空" },
+                  { value: "notEmpty", label: "非空" },
+                  { value: "gt", label: ">" },
+                  { value: "lt", label: "<" },
+                ]}
+                onChange={setFilterOperator}
+              />
               {!["empty", "notEmpty"].includes(filter.operator ?? "contains") && (
                 <input
                   className="db-filter-input"
@@ -1451,20 +1477,19 @@ export function DatabaseView() {
         </label>
         <label>
           <FolderOpen size={13} /> 分组
-          <select
+          <Select
+            ariaLabel="分组字段"
+            variant="compact"
             value={group}
             disabled={readOnly}
-            onChange={(event) => setGroup(event.target.value)}
-          >
-            <option value="">无</option>
-            {columns
-              .filter(([, def]) => def.type === "select" || def.type === "text" || def.type === "title" || def.type === "checkbox")
-              .map(([name]) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-          </select>
+            options={[
+              { value: "", label: "无" },
+              ...columns
+                .filter(([, def]) => def.type === "select" || def.type === "text" || def.type === "title" || def.type === "checkbox")
+                .map(([name]) => ({ value: name, label: name })),
+            ]}
+            onChange={setGroup}
+          />
         </label>
       </div>
       <div className="db-view-body">
@@ -1612,18 +1637,18 @@ export function DatabaseView() {
               </label>
               <label>
                 类型
-                <select
+                <Select
+                  ariaLabel="属性类型"
+                  variant="field"
                   value={draft.type}
-                  onChange={(event) =>
-                    setDraft({ ...draft, type: event.target.value as DbPropertyType })
+                  options={PROPERTY_TYPES.map((type) => ({
+                    value: type,
+                    label: PROPERTY_TYPE_LABELS[type],
+                  }))}
+                  onChange={(next) =>
+                    setDraft({ ...draft, type: next as DbPropertyType })
                   }
-                >
-                  {PROPERTY_TYPES.map((type) => (
-                    <option key={type} value={type}>
-                      {PROPERTY_TYPE_LABELS[type]}
-                    </option>
-                  ))}
-                </select>
+                />
               </label>
               {(draft.type === "select" || draft.type === "multi-select") && (
                 <label>
@@ -1659,19 +1684,18 @@ export function DatabaseView() {
                 <>
                   <label>
                     关联属性
-                    <select
+                    <Select
+                      ariaLabel="关联属性"
+                      variant="field"
                       value={draft.relation}
-                      onChange={(event) => setDraft({ ...draft, relation: event.target.value })}
-                    >
-                      <option value="">选择关联属性</option>
-                      {columns
-                        .filter(([, def]) => def.type === "relation")
-                        .map(([name]) => (
-                          <option key={name} value={name}>
-                            {name}
-                          </option>
-                        ))}
-                    </select>
+                      options={[
+                        { value: "", label: "选择关联属性" },
+                        ...columns
+                          .filter(([, def]) => def.type === "relation")
+                          .map(([name]) => ({ value: name, label: name })),
+                      ]}
+                      onChange={(next) => setDraft({ ...draft, relation: next })}
+                    />
                   </label>
                   <label>
                     汇总字段
@@ -1683,18 +1707,21 @@ export function DatabaseView() {
                   </label>
                   <label>
                     汇总方式
-                    <select
+                    <Select
+                      ariaLabel="汇总方式"
+                      variant="field"
                       value={draft.function}
-                      onChange={(event) => setDraft({ ...draft, function: event.target.value })}
-                    >
-                      <option value="sum">求和</option>
-                      <option value="avg">平均</option>
-                      <option value="min">最小</option>
-                      <option value="max">最大</option>
-                      <option value="count">计数</option>
-                      <option value="values">收集值</option>
-                      <option value="join">连接文本</option>
-                    </select>
+                      options={[
+                        { value: "sum", label: "求和" },
+                        { value: "avg", label: "平均" },
+                        { value: "min", label: "最小" },
+                        { value: "max", label: "最大" },
+                        { value: "count", label: "计数" },
+                        { value: "values", label: "收集值" },
+                        { value: "join", label: "连接文本" },
+                      ]}
+                      onChange={(next) => setDraft({ ...draft, function: next })}
+                    />
                   </label>
                 </>
               )}

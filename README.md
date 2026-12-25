@@ -4,7 +4,7 @@
 
 [官网](https://zheye.zmzai.cloud) · [下载桌面应用](https://github.com/zmzai-cloud/zheye/releases/latest)
 
-[观看 45 秒产品演示](https://zheye.zmzai.cloud/zheye.mp4?v=030-45) · 从西湖手记到路线白板，再用 AI 整理旅行资料、点击引用回到原文。片中 AI 内容为预设示例。
+[观看 45 秒产品演示](https://zheye.zmzai.cloud/zheye.mp4?v=031-45) · 从西湖手记到路线白板，再用 AI 整理旅行资料、点击引用回到原文。片中 AI 内容为预设示例。
 
 第一次打开即可体验杭州旅行示例。勾选出行清单，在西湖手记里跟随双向链接，或打开「问这个空间」规划半日路线。
 

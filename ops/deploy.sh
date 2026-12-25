@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 host=${ZHEYE_HOST:?Set ZHEYE_HOST to the SSH destination}
 artifacts=${1:?Pass the directory containing the two packages and SHA256SUMS.txt}
-version=0.3.0
+version=0.3.1
 base=/var/www/zheye
 release="$base/releases/$(date -u +%Y%m%d%H%M%S)-$$"
 stage=$(mktemp -d)

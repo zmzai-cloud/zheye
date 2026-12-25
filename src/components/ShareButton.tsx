@@ -13,6 +13,7 @@ import {
   type Snapshot,
 } from "../lib/share";
 import { ipc, isTauri, pickSavePath } from "../lib/ipc";
+import { Select } from "./Select";
 import "./share.css";
 
 type Props = { space: string; path: string; title: string };
@@ -127,7 +128,7 @@ function Panel({ space, path, title, top, close }: Props & { top: number; close:
     </button>
   );
   const previewButton = (
-    <button disabled={!snapshot || busy} onClick={() => setPreview(true)}>
+    <button className="sh-secondary" disabled={!snapshot || busy} onClick={() => setPreview(true)}>
       <Eye size={15} />
       预览
     </button>
@@ -220,18 +221,18 @@ function Panel({ space, path, title, top, close }: Props & { top: number; close:
                       "待确认"
                     )
                   ) : (
-                    <select
-                      aria-label="有效期"
+                    <Select
+                      ariaLabel="有效期"
+                      variant="share"
+                      align="end"
                       disabled={busy}
-                      value={days}
-                      onChange={(e) => setDays(Number(e.target.value))}
-                    >
-                      {[1, 7, 30, 0].map((n) => (
-                        <option value={n} key={n}>
-                          {n ? n + " 天" : "永久"}
-                        </option>
-                      ))}
-                    </select>
+                      value={String(days)}
+                      options={[1, 7, 30, 0].map((n) => ({
+                        value: String(n),
+                        label: n ? n + " 天" : "永久",
+                      }))}
+                      onChange={(next) => setDays(Number(next))}
+                    />
                   )}
                 </div>
                 {active &&

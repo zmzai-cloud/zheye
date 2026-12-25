@@ -114,9 +114,52 @@ try {
   await page.keyboard.press("Escape");
   await page.locator(".bubble-toolbar").waitFor({ state: "detached" }).catch(() => {});
 
-  // Share preview anchors must not navigate the srcdoc frame to the app URL.
+  // Share panel custom select stays inside top layer and Esc closes only the menu.
   await page.locator(".share-trigger").click();
   await page.locator(".share-panel[open]").waitFor();
+  const expiryTrigger = page.locator('.share-panel [aria-label="有效期"]');
+  await expiryTrigger.click();
+  await page.locator(".share-panel .ui-select-menu").waitFor();
+  await page.keyboard.press("3");
+  assert.equal(
+    await page.locator('.ui-select-menu .ui-select-option[data-active="true"]').getAttribute("data-value"),
+    "30",
+    "Typeahead must jump to 30 天",
+  );
+  await page.waitForTimeout(750);
+  await page.keyboard.press("1");
+  assert.equal(
+    await page.locator('.ui-select-menu .ui-select-option[data-active="true"]').getAttribute("data-value"),
+    "1",
+    "Typeahead query must reset after the timeout",
+  );
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Escape");
+  await page.locator(".ui-select-menu").waitFor({ state: "detached" });
+  assert.equal(await page.locator(".share-panel[open]").count(), 1);
+  await expiryTrigger.click();
+  await page.locator('.ui-select-menu .ui-select-option[data-value="30"]').click();
+  assert.equal(await expiryTrigger.getAttribute("data-value"), "30");
+  await page.waitForTimeout(60);
+
+  // Share panel primary button keeps contrast in both default and hover states.
+  const primaryBtn = page.locator(".share-panel .sh-primary");
+  const primaryDefault = await primaryBtn.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { bg: cs.backgroundColor, color: cs.color };
+  });
+  assert.equal(primaryDefault.color, "rgb(255, 255, 255)", JSON.stringify(primaryDefault));
+  assert.notEqual(primaryDefault.bg, "rgba(0, 0, 0, 0)", JSON.stringify(primaryDefault));
+  await primaryBtn.hover();
+  await page.waitForTimeout(180);
+  const primaryHover = await primaryBtn.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { bg: cs.backgroundColor, color: cs.color };
+  });
+  assert.equal(primaryHover.color, "rgb(255, 255, 255)", JSON.stringify(primaryHover));
+  assert.equal(primaryHover.bg, primaryDefault.bg, JSON.stringify({ primaryDefault, primaryHover }));
+
+  // Share preview anchors must not navigate the srcdoc frame to the app URL.
   await page.getByRole("button", { name: "预览", exact: true }).click();
   const preview = page.frameLocator(".share-panel iframe");
   await preview.locator("main h1").waitFor();
@@ -130,6 +173,45 @@ try {
   assert.equal(await preview.locator("main h1").innerText(), "交互检查");
   await page.getByRole("button", { name: "返回", exact: true }).click();
   await page.locator(".share-panel").getByRole("button", { name: "关闭", exact: true }).click();
+
+  // Custom color picker stays inside the modal focus scope, accepts full hex and restores focus.
+  await page.locator(".tome-prose p").first().click();
+  await page.keyboard.press("Meta+Comma");
+  await page.locator(".settings-modal").waitFor();
+  await page.locator(".ui-color-trigger").first().click();
+  await page.locator(".ui-color-popover").waitFor();
+  await page.waitForTimeout(80);
+  const hexInput = page.locator(".ui-color-hex");
+  assert.ok(
+    await hexInput.evaluate((el) => document.activeElement === el),
+    "Color picker should focus the hex input",
+  );
+  await hexInput.fill("");
+  await page.keyboard.type("ff8800", { delay: 30 });
+  await page.waitForTimeout(300);
+  assert.equal((await hexInput.inputValue()).toLowerCase(), "ff8800");
+  assert.equal(
+    await page.locator(".ui-color-trigger").first().evaluate((el) => getComputedStyle(el).backgroundColor),
+    "rgb(255, 136, 0)",
+  );
+  await page.locator(".ui-color-swatch").nth(2).click();
+  assert.ok(
+    await page.evaluate(() =>
+      !!document.activeElement?.closest?.(".ui-color-popover") &&
+      !!document.activeElement?.closest?.(".settings-modal")),
+    "Color swatches must remain inside the modal focus scope",
+  );
+  await page.keyboard.press("Escape");
+  await page.locator(".ui-color-popover").waitFor({ state: "detached" });
+  assert.equal(await page.locator(".settings-modal").count(), 1);
+  await page.waitForTimeout(80);
+  await page.keyboard.press("Escape");
+  await page.locator(".settings-modal").waitFor({ state: "detached" });
+  await page.waitForTimeout(80);
+  assert.ok(
+    await page.evaluate(() => !!document.activeElement?.closest?.(".tome-prose")),
+    "Focus should return to the editor after closing settings",
+  );
 
   assert.deepEqual(errors, []);
   console.log("Interaction smoke passed");

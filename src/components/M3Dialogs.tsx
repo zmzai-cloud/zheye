@@ -31,6 +31,8 @@ import { useAppStore } from "../store/app";
 import { SpaceIcon } from "./Sidebar";
 import { SyncManager } from "./SyncManager";
 import { CardCover } from "./CardEmbed";
+import { Select } from "./Select";
+import { ColorPicker } from "./ColorPicker";
 
 function formatDateTime(ms: number): string {
   return new Date(ms).toLocaleString("zh-CN", {
@@ -361,17 +363,13 @@ export function LibraryDialog() {
             <div className="library-cards-toolbar">
               <label className="library-cards-source">
                 <span>来源</span>
-                <select
-                  aria-label="卡片来源 Space"
+                <Select
+                  ariaLabel="卡片来源 Space"
+                  variant="library"
                   value={cardSpaceId}
-                  onChange={(event) => setCardSpaceId(event.target.value)}
-                >
-                  {spaces.map((space) => (
-                    <option key={space.id} value={space.id}>
-                      {space.name}
-                    </option>
-                  ))}
-                </select>
+                  options={spaces.map((space) => ({ value: space.id, label: space.name }))}
+                  onChange={setCardSpaceId}
+                />
               </label>
               <button
                 type="button"
@@ -759,18 +757,16 @@ export function SettingsDialog() {
             </div>
             <div className="theme-color-row">
               {theme.colors.map((color, index) => (
-                <label key={index} className="theme-color-field">
-                  <input
-                    type="color"
-                    value={color}
-                    onChange={(event) => {
-                      const colors = [...theme.colors];
-                      colors[index] = event.target.value;
-                      updateTheme({ colors });
-                    }}
-                  />
-                  <span>{t("颜色 {n}", { n: index + 1 })}</span>
-                </label>
+                <ColorPicker
+                  key={index}
+                  value={color}
+                  label={t("颜色 {n}", { n: index + 1 })}
+                  onChange={(next) => {
+                    const colors = [...theme.colors];
+                    colors[index] = next;
+                    updateTheme({ colors });
+                  }}
+                />
               ))}
             </div>
             <label className="settings-row">

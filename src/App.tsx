@@ -122,7 +122,7 @@ function useGlobalShortcuts() {
     const handler = (event: KeyboardEvent) => {
       const store = useAppStore.getState();
       if (document.querySelector(
-        ".image-preview[open], .share-panel[open], .modal-backdrop, .palette-backdrop, .menu-backdrop",
+        ".image-preview[open], .share-panel[open], .modal-backdrop, .palette-backdrop, .menu-backdrop, .ui-select-menu, .ui-color-popover, .ui-date-popover",
       )) return;
       if (store.whiteboard || store.aiWrite || store.aiOrganize || document.documentElement.dataset.capturingShortcut === "1") return;
       if (isImeComposing(event)) return;
@@ -301,7 +301,7 @@ export default function App() {
     if (!focusMode) return;
     const onKey = (event: KeyboardEvent) => {
       if (document.querySelector(
-        ".image-preview[open], .share-panel[open], .modal-backdrop, .palette-backdrop, .menu-backdrop",
+        ".image-preview[open], .share-panel[open], .modal-backdrop, .palette-backdrop, .menu-backdrop, .ui-select-menu, .ui-color-popover, .ui-date-popover",
       )) return;
       if (event.key !== "Escape" || event.metaKey || event.ctrlKey || event.altKey) return;
       const store = useAppStore.getState();

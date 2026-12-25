@@ -21,6 +21,7 @@ import { TaskItem } from "@tiptap/extension-task-item";
 import { TableKit } from "@tiptap/extension-table";
 import { diagramTemplates } from "./diagramTemplates";
 import { SlashMenu, filteredCommands, type SlashCommand } from "./SlashMenu";
+import { Select } from "./Select";
 import { WebEmbed } from "./WebEmbed";
 import { expandWebLinks, linkParagraph, pastedFrame, webTarget } from "../lib/webEmbed";
 import { ImagePreview } from "./ImagePreview";
@@ -281,19 +282,17 @@ function CodeBlockView({ node, updateAttributes }: NodeViewProps) {
   return (
     <NodeViewWrapper className="tome-code-block">
       <div className="code-block-toolbar" contentEditable={false}>
-        <select
+        <Select
           className="code-lang-select"
+          variant="code"
+          ariaLabel="代码语言"
           value={language}
-          aria-label="代码语言"
-          onChange={(event) => updateAttributes({ language: event.target.value || null })}
-        >
-          {CODE_LANGUAGES.map((item) => (
-            <option key={item.value || "plain"} value={item.value}>
-              {item.label}
-            </option>
-          ))}
-          {language && !known && <option value={language}>{language}</option>}
-        </select>
+          options={[
+            ...CODE_LANGUAGES.map((item) => ({ value: item.value, label: item.label })),
+            ...(language && !known ? [{ value: language, label: language }] : []),
+          ]}
+          onChange={(next) => updateAttributes({ language: next || null })}
+        />
         <button
           type="button"
           className="code-copy-btn"
