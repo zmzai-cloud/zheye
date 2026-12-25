@@ -5356,7 +5356,7 @@ dependencies = [
 
 [[package]]
 name = "zheye"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -5379,7 +5379,7 @@ dependencies = [
 
 [[package]]
 name = "zheye-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "keyring",
  "serde",
@@ -5391,7 +5391,7 @@ dependencies = [
 
 [[package]]
 name = "zheye-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "encoding_rs",

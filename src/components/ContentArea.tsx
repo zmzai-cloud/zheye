@@ -1,3 +1,4 @@
+import { ShareButton } from "./ShareButton";
 import { SlidingPanel } from "./SlidingPanel";
 import { TravelGuide } from "./TravelGuide";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -261,6 +262,8 @@ function Toolbar() {
           <Sparkles size={14} />
           <span>问 AI</span>
         </button>
+        {activeSpaceId && <ShareButton key={activeSpaceId + "/" + page.path}
+          space={activeSpaceId} path={page.path} title={title} />}
         <button
           type="button"
           className="toolbar-tools-btn"

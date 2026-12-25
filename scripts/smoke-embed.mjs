@@ -35,6 +35,18 @@ try {
   await open("# WorkOS Brain\n\n" + board + "\n\n正文 " + board);
   await frame.waitFor();
   assert.equal(await frame.getAttribute("src"), board);
+  const exported = await page.evaluate(async () => {
+    const { captureRenderedExportHtml } = await import("/src/lib/exportActions.ts");
+    return captureRenderedExportHtml();
+  });
+  assert.ok(
+    exported.includes(
+      `<a href="${board.replaceAll("&", "&amp;")}" rel="noopener noreferrer">`,
+    ),
+    exported,
+  );
+  assert.ok(!exported.includes("web-embed"));
+  assert.ok(!exported.includes("<iframe"));
   const canvas = page.frameLocator(".web-embed iframe").locator("button");
   await canvas.click();
   assert.equal(await canvas.innerText(), "42");

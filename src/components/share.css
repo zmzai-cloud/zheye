@@ -1,0 +1,134 @@
+.share-trigger::after {
+  display: none;
+}
+.share-panel {
+  position: fixed;
+  inset: auto 22px auto auto;
+  margin: 0;
+  width: min(370px, 96vw);
+  padding: 0;
+  border: 1px solid var(--zm-rule);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow:
+    0 15px 52px #10172824,
+    0 2px 8px #1017280d;
+  font: 13px/1.65 var(--ui-font);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.share-panel::backdrop {
+  background: transparent;
+}
+.share-panel > div {
+  padding: 14px 18px 16px;
+}
+.share-panel strong {
+  font-size: 16px;
+}
+.share-panel :is(.sh-row, button, nav, span) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.share-panel .sh-row {
+  justify-content: space-between;
+  min-height: 38px;
+}
+.share-panel :is(button, select, input) {
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 6px 10px;
+  border-radius: 8px;
+}
+.share-panel button {
+  justify-content: center;
+  flex-shrink: 0;
+}
+.share-panel button:hover,
+.share-panel select:hover {
+  background: var(--zm-secondary);
+}
+.share-panel button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.share-panel nav {
+  background: var(--zm-secondary);
+  padding: 3px;
+  gap: 0;
+  border-radius: 10px;
+  margin: 10px 0 14px;
+}
+.share-panel nav button {
+  flex: 1;
+}
+.share-panel nav [aria-pressed="true"] {
+  background: var(--surface);
+  box-shadow: 0 1px 4px #141a3420;
+}
+.share-panel small,
+.share-panel summary {
+  display: block;
+  color: var(--zm-muted);
+  font-size: 12px;
+  margin: 4px 0;
+}
+.share-panel summary {
+  display: list-item;
+  cursor: pointer;
+}
+.share-panel .sh-scope,
+.share-panel input {
+  background: var(--zm-secondary);
+  border: 0;
+  min-width: 0;
+  flex: 1;
+}
+.share-panel .sh-scope {
+  padding: 10px 12px;
+  border-radius: 10px;
+  margin: 10px 0 14px;
+}
+.share-panel .sh-primary,
+.share-panel .sh-primary:hover {
+  flex: 1;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.share-panel .sh-primary:hover {
+  filter: brightness(1.08);
+}
+.share-panel .share-danger {
+  color: var(--zm-danger);
+}
+.share-panel.reading {
+  inset: 0;
+  margin: auto;
+  width: min(880px, 94vw);
+  height: 94dvh;
+}
+.share-panel.reading::backdrop {
+  background: #15192366;
+}
+.share-panel iframe {
+  width: 100%;
+  border: 0;
+  height: calc(94dvh - 86px);
+  background: white;
+  border-radius: 9px;
+  margin-top: 10px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .share-panel[open] {
+    animation: share-show 0.18s var(--ease-out);
+  }
+  @keyframes share-show {
+    from {
+      opacity: 0;
+      transform: translateY(-5px);
+    }
+  }
+}

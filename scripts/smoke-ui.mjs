@@ -1487,6 +1487,17 @@ await page.waitForSelector(".db-table", { timeout: 3000 });
 await page.waitForTimeout(300);
 results.dbViewChecks = {};
 results.dbViewChecks.table = await page.locator(".db-table").count();
+const dbGroup = page.locator(".db-query-bar label").nth(2).locator("select");
+if (await dbGroup.inputValue()) throw new Error("未分组的表格应显示「无」");
+const dbTitle = page.locator(".db-table textarea").first();
+const originalTitle = await dbTitle.inputValue();
+await dbTitle.fill("验收条件较长时应换行并完整显示".repeat(4));
+if (await dbTitle.evaluate(el => el.scrollHeight > el.clientHeight + 1)) {
+  throw new Error("数据库长文本被裁切");
+}
+await dbTitle.press("Escape");
+await page.waitForTimeout(300);
+if (await dbTitle.inputValue() !== originalTitle) throw new Error("取消后应保留原值");
 const viewNames = ["表格", "看板", "日历", "甘特", "列表", "画廊", "图表", "动态", "表单"];
 const viewSelectors = [".db-table", ".db-board", ".db-calendar", ".db-gantt", ".db-list", ".db-gallery", ".db-chart", ".db-activity", ".db-form"];
 for (let i = 0; i < viewNames.length; i += 1) {

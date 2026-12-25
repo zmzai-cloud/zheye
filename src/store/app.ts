@@ -1,3 +1,4 @@
+import { moveShares } from "../lib/share";
 import { create } from "zustand";
 
 import {
@@ -1576,6 +1577,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         if (!spaceId || !value.trim()) return;
         try {
           const newPath = await ipc.vaultRename(spaceId, path, value.trim());
+          moveShares(spaceId, path, newPath);
           const page = get().page;
           const mapPath = (value: string | null): string | null => {
             if (!value) return value;
@@ -3038,6 +3040,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       }
       try {
         const moved = await ipc.vaultMove(spaceId, path, parent || null);
+        moveShares(spaceId, path, moved);
         movedMap.set(path, moved);
         const page = get().page;
         if (page) {
@@ -3143,6 +3146,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       }
       try {
         const moved = await ipc.vaultMove(spaceId, path, targetParent || null);
+        moveShares(spaceId, path, moved);
         movedMap.set(path, moved);
         const page = get().page;
         if (page) {

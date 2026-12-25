@@ -2,7 +2,16 @@ zheye.zmzai.cloud {
 	root * /var/www/zheye/current
 	encode zstd gzip
 	header X-Content-Type-Options nosniff
-	header Referrer-Policy strict-origin-when-cross-origin
+	@static not path /s/*
+	header @static Referrer-Policy strict-origin-when-cross-origin
 	header /downloads/* Cache-Control "public, max-age=86400"
+	@shares path /s/*
+	log_skip @shares
+	request_body @shares {
+		max_size 8MiB
+	}
+	reverse_proxy @shares 127.0.0.1:17847 {
+		header_up X-Real-IP {remote_host}
+	}
 	file_server
 }

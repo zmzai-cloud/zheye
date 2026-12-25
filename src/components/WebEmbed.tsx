@@ -37,7 +37,12 @@ function WebEmbedView({ node, editor, getPos }: NodeViewProps) {
     }
   };
   return (
-    <NodeViewWrapper className="web-embed" contentEditable={false}>
+    <NodeViewWrapper
+      className="web-embed"
+      contentEditable={false}
+      data-embed-href={href}
+      data-embed-label={label}
+    >
       <div className="web-embed-bar" onMouseDown={event => event.preventDefault()}>
         {board ? <PanelsTopLeft size={15} /> : <Globe size={15} />}
         <span title={href}>{label}</span>

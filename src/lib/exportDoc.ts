@@ -1,3 +1,5 @@
+import { webTarget } from "./webEmbed";
+
 export type ExportBlock =
   | { type: "heading"; level: number; text: string }
   | { type: "paragraph"; text: string; style?: string }
@@ -112,6 +114,15 @@ export async function buildExportBlocks(
           height: resolved.height,
         });
       }
+    } else if (type === "webEmbed") {
+      // Embedded pages cannot survive DOCX export; keep a readable link instead.
+      const target = webTarget(node.attrs?.href);
+      if (!target) continue;
+      const label = String(node.attrs?.label ?? "").trim();
+      blocks.push({
+        type: "paragraph",
+        text: label && label !== target.href ? `${label}\n${target.href}` : target.href,
+      });
     } else if (type === "detailsBlock") {
       const summary = String(node.attrs?.summary ?? "折叠内容");
       const inner = String(node.attrs?.content ?? "");

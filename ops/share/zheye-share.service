@@ -1,0 +1,22 @@
+[Unit]
+Description=Zheye read-only document snapshots
+After=network.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=zheye-share
+StateDirectoryMode=0700
+WorkingDirectory=/opt/zheye-share
+ExecStart=/usr/bin/python3 -I -B /opt/zheye-share/server.py
+Restart=on-failure
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+MemoryMax=384M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

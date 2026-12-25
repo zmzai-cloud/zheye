@@ -120,7 +120,7 @@ function useGlobalShortcuts() {
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       const store = useAppStore.getState();
-      if (document.querySelector(".image-preview[open]")) return;
+      if (document.querySelector(".image-preview[open], .share-panel[open]")) return;
       if (store.whiteboard || store.aiWrite || store.aiOrganize || document.documentElement.dataset.capturingShortcut === "1") return;
       if (isImeComposing(event)) return;
       if (event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey) {
@@ -296,7 +296,7 @@ export default function App() {
   useEffect(() => {
     if (!focusMode) return;
     const onKey = (event: KeyboardEvent) => {
-      if (document.querySelector(".image-preview[open]")) return;
+      if (document.querySelector(".image-preview[open], .share-panel[open]")) return;
       if (event.key !== "Escape" || event.metaKey || event.ctrlKey || event.altKey) return;
       const store = useAppStore.getState();
       if (

@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownUp,
+  Table2,
+  Columns3,
+  List,
   CalendarDays,
   Download,
   ExternalLink,
@@ -65,6 +68,17 @@ const PROPERTY_TYPE_LABELS: Record<DbPropertyType, string> = {
 const PROPERTY_TYPES = Object.keys(PROPERTY_TYPE_LABELS) as DbPropertyType[];
 const VIEW_TYPES = Object.keys(VIEW_LABELS) as DbViewType[];
 
+function columnWidth(type: DbPropertyType) {
+  switch (type) {
+    case "checkbox": return 78;
+    case "select": return 96;
+    case "number": return 106;
+    case "title": return 140;
+    case "text": return 178;
+    default: return 156;
+  }
+}
+
 function displayText(value: unknown): string {
   if (value == null) return "";
   if (Array.isArray(value)) return value.map(displayText).join(", ");
@@ -90,6 +104,7 @@ function rowTitle(entry: ComputedDbRow, properties: Record<string, DbPropertyDef
 }
 
 interface CellProps {
+  wrap?: boolean;
   definition: DbPropertyDef;
   value: unknown;
   error?: string;
@@ -97,9 +112,10 @@ interface CellProps {
   onCommit: (value: unknown) => void | Promise<void>;
 }
 
-function CellEditor({ definition, value, error, readOnly, onCommit }: CellProps) {
+function CellEditor({ wrap, definition, value, error, readOnly, onCommit }: CellProps) {
   const text = displayText(value);
   const [draft, setDraft] = useState(text);
+  const cancelling = useRef(false);
   useEffect(() => {
     setDraft(text);
   }, [text]);
@@ -142,7 +158,7 @@ function CellEditor({ definition, value, error, readOnly, onCommit }: CellProps)
     );
   }
   const commit = () => {
-    if (readOnly || draft === text) return;
+    if (cancelling.current || readOnly || draft === text) return;
     if (definition.type === "number") {
       const trimmed = draft.trim();
       if (!trimmed) {
@@ -171,6 +187,33 @@ function CellEditor({ definition, value, error, readOnly, onCommit }: CellProps)
     }
     void onCommit(draft);
   };
+  const handleKey = (event: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    if (isImeComposing(event)) return;
+    if (event.key === "Enter" && !(event.shiftKey && event.currentTarget.tagName === "TEXTAREA")) {
+      event.preventDefault();
+      event.currentTarget.blur();
+    } else if (event.key === "Escape") {
+      cancelling.current = true;
+      setDraft(text);
+      event.currentTarget.blur();
+      cancelling.current = false;
+    }
+  };
+  if (wrap && (definition.type === "title" || definition.type === "text")) {
+    return (
+      <span className="db-wrapped-text" data-value={draft}>
+        <textarea
+          rows={1}
+          className="db-cell-input"
+          value={draft}
+          disabled={readOnly}
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={commit}
+          onKeyDown={handleKey}
+        />
+      </span>
+    );
+  }
   if (definition.type === "url" && !readOnly) {
     return (
       <span className="db-url-cell">
@@ -181,14 +224,7 @@ function CellEditor({ definition, value, error, readOnly, onCommit }: CellProps)
           placeholder="https://"
           onChange={(event) => setDraft(event.target.value)}
           onBlur={commit}
-          onKeyDown={(event) => {
-            if (isImeComposing(event)) return;
-            if (event.key === "Enter") event.currentTarget.blur();
-            else if (event.key === "Escape") {
-              setDraft(text);
-              event.currentTarget.blur();
-            }
-          }}
+          onKeyDown={handleKey}
         />
         {/^https?:\/\//.test(draft) && (
           <button
@@ -212,14 +248,7 @@ function CellEditor({ definition, value, error, readOnly, onCommit }: CellProps)
       placeholder={definition.type === "date" ? "YYYY-MM-DD" : undefined}
       onChange={(event) => setDraft(event.target.value)}
       onBlur={commit}
-      onKeyDown={(event) => {
-        if (isImeComposing(event)) return;
-        if (event.key === "Enter") event.currentTarget.blur();
-        else if (event.key === "Escape") {
-          setDraft(text);
-          event.currentTarget.blur();
-        }
-      }}
+      onKeyDown={handleKey}
     />
   );
 }
@@ -265,16 +294,15 @@ function TableView({
               const def = properties[name];
               const activeSort = sort?.property === name;
               return (
-                <th key={name} style={{ width: widths[name] ?? 168 }}>
+                <th key={name} style={{ width: widths[name] ?? columnWidth(def.type) }}>
                   <div className="db-th-inner">
                     <button
                       type="button"
                       className="db-th-btn"
                       onClick={() => onSort(name)}
-                      title="点击切换排序"
+                      title={`${name} · ${PROPERTY_TYPE_LABELS[def.type]} · 点击切换排序`}
                     >
                       <span className="db-col-name">{name}</span>
-                      <span className="db-type-badge">{def.type}</span>
                       {activeSort && (
                         <span className="db-sort-mark">
                           {sort?.direction === "desc" ? "↓" : "↑"}
@@ -310,6 +338,7 @@ function TableView({
                 {columns.map((name) => (
                   <td key={name}>
                     <CellEditor
+                      wrap
                       definition={properties[name]}
                       value={entry.values[name]}
                       error={entry.errors[name]}
@@ -1058,7 +1087,7 @@ export function DatabaseView() {
   const cycleWidth = (property: string) => {
     if (!activeView) return;
     const widths = { ...(activeView.columnWidths ?? {}) };
-    const current = widths[property] ?? 168;
+    const current = widths[property] ?? columnWidth(properties[property].type);
     widths[property] = current >= 260 ? 120 : current + 70;
     updateView({ columnWidths: widths });
   };
@@ -1226,14 +1255,15 @@ export function DatabaseView() {
   const columns = Object.entries(properties);
   const sortProperty = activeView.sorts?.[0]?.property ?? "";
   const filter = activeView.filters?.[0];
-  const group = groupProperty(activeView, properties);
-  const selectProps = columns.filter(([, def]) => def.type === "select");
+  const group = activeView.type === "table" && !activeView.groups?.length
+    ? ""
+    : groupProperty(activeView, properties);
 
   return (
     <div className={`db-view${busy ? " is-busy" : ""}`}>
       <header className="db-head">
         <div className="db-head-title">
-          <span className="db-head-icon">▦</span>
+          <Table2 className="db-head-icon" size={21} />
           <h2>{data.title}</h2>
           <span className="db-badge">
             数据库 · {data.rows.length} 行 · {columns.length} 列
@@ -1291,14 +1321,16 @@ export function DatabaseView() {
             <button
               type="button"
               role="tab"
+              title={VIEW_LABELS[view.type]}
               aria-selected={view.id === activeView.id}
               className={`db-view-tab${view.id === activeView.id ? " is-active" : ""}`}
               onClick={() => setActiveViewId(view.id)}
             >
+              {view.type === "table" && <Table2 size={14} />}
+              {view.type === "board" && <Columns3 size={14} />}
+              {view.type === "list" && <List size={14} />}
+              {view.type === "calendar" && <CalendarDays size={14} />}
               {view.name}
-              {VIEW_LABELS[view.type] !== view.name && (
-                <span className="db-view-type">{VIEW_LABELS[view.type]}</span>
-              )}
             </button>
             {config.views.length > 1 && !readOnly && view.id === activeView.id && (
               <button
@@ -1434,11 +1466,6 @@ export function DatabaseView() {
               ))}
           </select>
         </label>
-        {selectProps.length > 0 && (
-          <span className="db-hint">
-            <CalendarDays size={12} /> 可通过「+ 视图」切换看板 / 日历 / 甘特 / 列表 / 画廊 / 图表 / 动态 / 表单
-          </span>
-        )}
       </div>
       <div className="db-view-body">
         {activeView.type === "table" && (

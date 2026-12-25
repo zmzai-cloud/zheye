@@ -58,4 +58,34 @@ describe("export document builder", () => {
     expect(html).toContain('class="tome-export"');
     expect(html).toContain("data:image/png;base64,AAAA");
   });
+
+  it("keeps embedded web pages as readable links for DOCX export", async () => {
+    const blocks = await buildExportBlocks(
+      {
+        type: "doc",
+        content: [
+          {
+            type: "webEmbed",
+            attrs: { href: "https://www.tldraw.com/f/board-1", label: "tldraw 白板" },
+          },
+          {
+            type: "webEmbed",
+            attrs: { href: "https://example.org/report.html", label: "example.org" },
+          },
+          { type: "webEmbed", attrs: { href: "file:///private.txt", label: "附件" } },
+        ],
+      },
+      async () => null,
+    );
+    expect(blocks).toEqual([
+      {
+        type: "paragraph",
+        text: "tldraw 白板\nhttps://www.tldraw.com/f/board-1",
+      },
+      {
+        type: "paragraph",
+        text: "example.org\nhttps://example.org/report.html",
+      },
+    ]);
+  });
 });

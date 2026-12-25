@@ -4,6 +4,7 @@ import { getEditorJson } from "./editorBridge";
 import { buildExportBlocks, buildExportHtml, type ResolvedExportImage } from "./exportDoc";
 import { ipc, isIpcError, isTauri, pickSavePath } from "./ipc";
 import { displayName } from "./markdown";
+import { webTarget } from "./webEmbed";
 import { useAppStore } from "../store/app";
 
 function currentTitle(): string {
@@ -18,6 +19,20 @@ export function captureRenderedExportHtml(): string {
     document.querySelector(".tome-prose");
   if (!root) return "";
   const clone = root.cloneNode(true) as HTMLElement;
+  // A live iframe and its toolbar must not leak into exported HTML/print files.
+  clone.querySelectorAll(".web-embed").forEach((element) => {
+    const target = webTarget(element.getAttribute("data-embed-href"));
+    const paragraph = document.createElement("p");
+    if (target) {
+      const anchor = document.createElement("a");
+      anchor.setAttribute("href", target.href);
+      anchor.setAttribute("rel", "noopener noreferrer");
+      const label = element.getAttribute("data-embed-label")?.trim() || target.href;
+      anchor.textContent = label === target.href ? target.href : `${label}（${target.href}）`;
+      paragraph.append(anchor);
+    }
+    (element.closest<HTMLElement>(".react-renderer.node-webEmbed") ?? element).replaceWith(paragraph);
+  });
   clone
     .querySelectorAll(
       "button, select, .block-handle, .image-resize-handle, .code-copy-btn, .tome-mermaid-actions, [contenteditable]",
