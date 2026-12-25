@@ -38,7 +38,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-浏览器预览使用模拟数据。运行 `pnpm exec playwright install chromium`，启动 `pnpm dev` 后在另一个终端运行 `node scripts/smoke-ui.mjs`。冒烟会自动识别本机 `localhost` / `127.0.0.1` 与可用的 Playwright Chromium（`TOME_UI_URL`、`CHROME_PATH` 可覆盖）。插入菜单专项检查用 `node scripts/smoke-slash.mjs`，视觉检查用 `node scripts/visual-audit.mjs`，大文档与大量页面性能检查用 `node scripts/perf-ui.mjs`。
+浏览器预览使用模拟数据。运行 `pnpm exec playwright install chromium`，启动 `pnpm dev` 后在另一个终端运行 `node scripts/smoke-ui.mjs`。冒烟会自动识别本机 `localhost` / `127.0.0.1` 与可用的 Playwright Chromium（`TOME_UI_URL`、`CHROME_PATH` 可覆盖）。插入菜单专项检查用 `node scripts/smoke-slash.mjs`，弹窗、菜单与动画细节用 `node scripts/smoke-interaction.mjs`，视觉检查用 `node scripts/visual-audit.mjs`，大文档与大量页面性能检查用 `node scripts/perf-ui.mjs`。
 
 ## 打包
 

@@ -83,7 +83,17 @@ button {
 }
 
 button:focus-visible,
-input:focus-visible {
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid rgba(var(--accent-rgb), 0.55);
+  outline-offset: 1px;
+}
+[role="dialog"][aria-modal="true"]:focus {
+  outline: none;
+}
+select:focus-visible,
+textarea:focus-visible {
   outline: 2px solid rgba(var(--accent-rgb), 0.55);
   outline-offset: 1px;
 }
@@ -1600,8 +1610,13 @@ body.is-resizing {
   color: var(--ink);
 }
 
-.glass-menu-item:hover {
+.glass-menu-item:hover,
+.glass-menu-item:focus-visible {
   background: rgba(var(--ink-rgb), 0.06);
+}
+.glass-menu-item:focus-visible {
+  outline: 2px solid rgba(var(--accent-rgb), 0.55);
+  outline-offset: -2px;
 }
 
 .glass-menu-item.is-danger {
@@ -9330,4 +9345,65 @@ html.is-browser body {
 .web-embed iframe.is-large { height: 78vh; }
 @media (prefers-reduced-motion: no-preference) {
   .web-embed iframe { transition: height 200ms var(--ease-out); }
+}
+
+/* ---------------------------------------------------- interaction polish */
+
+@media (prefers-reduced-motion: no-preference) {
+  .modal-backdrop,
+  .palette-backdrop {
+    animation: backdrop-fade 150ms ease-out;
+  }
+  :is(
+    .btn,
+    .primary-btn,
+    .ghost-btn,
+    .icon-btn,
+    .segmented-item,
+    .settings-switch,
+    .m3-tab,
+    .db-view-tab,
+    .db-add-view,
+    .db-view-remove,
+    .db-icon-btn,
+    .folder-preview-item,
+    .row-action,
+    .toolbar-ai-btn,
+    .toolbar-tools-btn,
+    .glass-menu-item,
+    .palette-item,
+    .slash-item
+  ) {
+    transition:
+      background-color 120ms ease,
+      color 120ms ease,
+      border-color 120ms ease,
+      box-shadow 120ms ease,
+      opacity 120ms ease,
+      scale 90ms var(--ease-out);
+  }
+  :is(
+    .btn,
+    .primary-btn,
+    .ghost-btn,
+    .icon-btn,
+    .segmented-item,
+    .settings-switch,
+    .m3-tab,
+    .db-view-tab,
+    .db-add-view,
+    .db-icon-btn,
+    .folder-preview-item,
+    .row-action,
+    .toolbar-ai-btn,
+    .toolbar-tools-btn,
+    .glass-menu-item:not(:disabled),
+    .palette-item,
+    .slash-item
+  ):active {
+    scale: .97;
+  }
+}
+@keyframes backdrop-fade {
+  from { opacity: 0; }
 }

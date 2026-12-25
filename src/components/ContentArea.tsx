@@ -746,6 +746,9 @@ export function ContentArea() {
   const workspaceRef = useRef<HTMLDivElement>(null);
   const [dropTarget, setDropTarget] = useState<SplitDropTarget>(null);
 
+  const outlinePanel = (
+    <SlidingPanel open={OutlineOpen && outline.length > 0} side="right"><OutlinePanel /></SlidingPanel>
+  );
   const assistantPanel = <SlidingPanel open={aiOpen} side="right"><AiPanel /></SlidingPanel>;
   const lastDocument = useRef<{ path: string; version: number } | null>(null);
   const path = page?.path;
@@ -858,7 +861,7 @@ export function ContentArea() {
         <Toolbar />
         <TravelGuide />
         <div className="content-body">
-          {OutlineOpen && outline.length > 0 && <OutlinePanel />}
+          {outlinePanel}
           <div className={`editor-scroll width-${pageWidth}`} id="editor-scroll">
             <PageDecor />
             {page?.path.toLowerCase().endsWith(".db.md") ? <DatabaseView /> : <PageEditor />}
@@ -906,9 +909,7 @@ export function ContentArea() {
                     <Toolbar />
                     <TravelGuide />
                     <div className="content-body">
-                      {OutlineOpen && outline.length > 0 && panes.length === 1 && (
-                        <OutlinePanel />
-                      )}
+                      {panes.length === 1 && outlinePanel}
                       <div
                         className={`editor-scroll width-${pageWidth}`}
                         id="editor-scroll"

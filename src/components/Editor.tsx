@@ -1347,20 +1347,30 @@ export function PageEditor() {
       setBubble(null);
       return;
     }
-    const rect = domSelection.getRangeAt(0).getBoundingClientRect();
-    if (rect.width === 0 && rect.height === 0) {
+    const scroller = document.getElementById("editor-scroll")?.getBoundingClientRect();
+    const rects = Array.from(domSelection.getRangeAt(0).getClientRects()).filter(
+      (rect) => rect.width > 0 && rect.height > 0,
+    );
+    // A wrapped or multi-paragraph selection has many rects; anchor to the
+    // first part that is actually on screen instead of the bounding box.
+    const anchor = rects.find((rect) =>
+      scroller ? rect.bottom > scroller.top + 4 && rect.top < scroller.bottom - 4 : true,
+    );
+    if (!anchor) {
       setBubble(null);
       return;
     }
-    const below = rect.top < 96;
-    setBubble({
-      left: Math.min(
-        Math.max(rect.left + rect.width / 2, 190),
-        window.innerWidth - 190,
-      ),
-      top: below ? rect.bottom + 10 : rect.top - 10,
-      below,
-    });
+    const below = anchor.top < (scroller?.top ?? 0) + 96;
+    const left = Math.min(
+      Math.max(anchor.left + anchor.width / 2, 190),
+      window.innerWidth - 190,
+    );
+    const top = below ? anchor.bottom + 10 : anchor.top - 10;
+    setBubble((previous) =>
+      previous && previous.left === left && previous.top === top && previous.below === below
+        ? previous
+        : { left, top, below },
+    );
   }, []);
 
   const editor = useEditor({
@@ -1799,14 +1809,17 @@ export function PageEditor() {
   useEffect(() => {
     if (!editor) return;
     const scrollEl = document.getElementById("editor-scroll");
-    const onScroll = () => setBlockHandle(null);
+    const onScroll = () => {
+      setBlockHandle(null);
+      updateBubble(editor);
+    };
     scrollEl?.addEventListener("scroll", onScroll, { passive: true });
     window.addEventListener("resize", onScroll);
     return () => {
       scrollEl?.removeEventListener("scroll", onScroll);
       window.removeEventListener("resize", onScroll);
     };
-  }, [editor]);
+  }, [editor, updateBubble]);
 
   useEffect(() => {
     const onDragEnd = () => {

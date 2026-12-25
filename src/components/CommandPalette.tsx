@@ -473,6 +473,11 @@ export function CommandPalette() {
     if (!open) return;
     const handler = (event: KeyboardEvent) => {
       if (isImeComposing(event)) return;
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.code === "KeyK") {
+        event.preventDefault();
+        setOpen(false);
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         setOpen(false);
@@ -508,7 +513,7 @@ export function CommandPalette() {
         if (event.target === event.currentTarget) setOpen(false);
       }}
     >
-      <div className="palette" role="dialog" aria-label={t("命令栏")}>
+      <div className="palette" role="dialog" aria-modal="true" aria-label={t("命令栏")}>
         <div className="palette-input-row">
           <Search size={17} className="palette-search-icon" />
           <input

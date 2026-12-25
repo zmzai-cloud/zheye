@@ -6,6 +6,7 @@ import {
   endpoint,
   newSecret,
   reader,
+  previewReader,
   send,
   shares,
   type Share as ShareRecord,
@@ -153,7 +154,7 @@ function Panel({ space, path, title, top, close }: Props & { top: number; close:
           </button>
         </div>
         {preview && snapshot ? (
-          <iframe title="读者预览" sandbox="" srcDoc={reader(snapshot)} />
+          <iframe title="读者预览" sandbox="" srcDoc={previewReader(snapshot)} />
         ) : confirm ? (
           <>
             <p>停止分享《{confirm.title}》？链接会立即失效，已保存的副本无法收回。</p>

@@ -138,23 +138,49 @@ function ConfirmDialog({ confirm }: { confirm: ConfirmState }) {
 function ContextMenu() {
   const menu = useAppStore((s) => s.menu);
   const closeMenu = useAppStore((s) => s.closeMenu);
+  const list = useRef<HTMLDivElement>(null);
+  const previous = useRef<HTMLElement | null>(null);
+  const open = Boolean(menu);
 
   useEffect(() => {
-    if (!menu) return;
+    if (!open) return;
+    const active = document.activeElement;
+    previous.current = active instanceof HTMLElement ? active : null;
+    const items = () => Array.from(
+      list.current?.querySelectorAll<HTMLButtonElement>(".glass-menu-item:not(:disabled)") ?? [],
+    );
+    const frame = requestAnimationFrame(() => items()[0]?.focus({ preventScroll: true }));
+    const restore = () => {
+      if (previous.current?.isConnected) previous.current.focus({ preventScroll: true });
+    };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      const entries = items();
+      if (event.key === "Escape" || event.key === "Tab") {
         event.preventDefault();
         closeMenu();
+        restore();
+        return;
       }
+      if (!entries.length) return;
+      const current = entries.indexOf(document.activeElement as HTMLButtonElement);
+      let next = -1;
+      if (event.key === "ArrowDown") next = (current + 1) % entries.length;
+      else if (event.key === "ArrowUp") next = (current - 1 + entries.length) % entries.length;
+      else if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = entries.length - 1;
+      if (next < 0) return;
+      event.preventDefault();
+      entries[next].focus({ preventScroll: true });
     };
     const onScroll = () => closeMenu();
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("resize", onScroll);
     return () => {
+      cancelAnimationFrame(frame);
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("resize", onScroll);
     };
-  }, [menu, closeMenu]);
+  }, [open, closeMenu]);
 
   if (!menu) return null;
   const width = 218;
@@ -166,8 +192,16 @@ function ContextMenu() {
     Math.min(menu.y, window.innerHeight - estimatedHeight - 8),
   );
   return (
-    <div className="menu-backdrop" onMouseDown={closeMenu} onContextMenu={(event) => event.preventDefault()}>
+    <div
+      className="menu-backdrop"
+      onMouseDown={() => {
+        closeMenu();
+        if (previous.current?.isConnected) previous.current.focus({ preventScroll: true });
+      }}
+      onContextMenu={(event) => event.preventDefault()}
+    >
       <div
+        ref={list}
         className="glass-menu"
         style={menu.above ? { left, bottom: window.innerHeight - menu.y, width } : { left, top, width }}
         role="menu"

@@ -67,7 +67,16 @@ try {
   await page.waitForTimeout(260);
   await shot(page, "share");
   await ui("预览").click();
-  await page.frameLocator(".share-panel iframe").locator("h1").waitFor();
+  const preview = page.frameLocator(".share-panel iframe");
+  await preview.locator("h1").waitFor();
+  await preview.locator("details summary").click();
+  await preview.locator("details a").last().click();
+  await page.waitForTimeout(80);
+  assert.ok(
+    (await preview.locator("body").evaluate(() => location.href)).startsWith("about:srcdoc"),
+    "Preview anchors must stay inside the reader document",
+  );
+  assert.equal(await preview.locator("main h1").innerText(), "西湖的一个早晨");
   await ui("返回").click();
   await ui("离线文件").click();
   const download = page.waitForEvent("download");

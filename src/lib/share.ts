@@ -101,6 +101,11 @@ export function reader(snapshot: Snapshot) {
     .replace("__BODY__", () => snapshot.body);
 }
 
+/** srcDoc inherits the app URL, so anchor links need an explicit document base. */
+export function previewReader(snapshot: Snapshot) {
+  return reader(snapshot).replace("<meta charset", '<base href="about:srcdoc"><meta charset');
+}
+
 const tags = new Set(
   "h1 h2 h3 h4 h5 h6 p br strong b em i u s del sup sub mark blockquote pre code ul ol li hr table thead tbody tfoot tr th td figcaption".split(
     " ",

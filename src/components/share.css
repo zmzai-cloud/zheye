@@ -132,3 +132,19 @@
     }
   }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .share-panel :is(button, select, input) {
+    transition:
+      background-color 120ms ease,
+      color 120ms ease,
+      box-shadow 120ms ease,
+      filter 120ms ease,
+      scale 90ms var(--ease-out);
+  }
+  .share-panel button:not(:disabled):active { scale: .97; }
+  .share-panel.reading { animation: share-expand 180ms var(--ease-out); }
+  @keyframes share-expand {
+    from { opacity: .7; transform: scale(.985); }
+  }
+}

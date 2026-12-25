@@ -36,6 +36,7 @@ import type { StylePayload } from "./lib/types";
 import { Sidebar, SidebarToggle } from "./components/Sidebar";
 import { Toasts } from "./components/Toasts";
 import { Welcome } from "./components/Welcome";
+import { useModalFocus } from "./lib/useModalFocus";
 import { useAppStore } from "./store/app";
 
 let initStarted = false;
@@ -120,7 +121,9 @@ function useGlobalShortcuts() {
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       const store = useAppStore.getState();
-      if (document.querySelector(".image-preview[open], .share-panel[open]")) return;
+      if (document.querySelector(
+        ".image-preview[open], .share-panel[open], .modal-backdrop, .palette-backdrop, .menu-backdrop",
+      )) return;
       if (store.whiteboard || store.aiWrite || store.aiOrganize || document.documentElement.dataset.capturingShortcut === "1") return;
       if (isImeComposing(event)) return;
       if (event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey) {
@@ -281,6 +284,7 @@ export default function App() {
     void useAppStore.getState().init();
   }, []);
   useGlobalShortcuts();
+  useModalFocus();
   useSaveOnLeave();
   useStyleOverrides();
   useAgentBridge();
@@ -296,7 +300,9 @@ export default function App() {
   useEffect(() => {
     if (!focusMode) return;
     const onKey = (event: KeyboardEvent) => {
-      if (document.querySelector(".image-preview[open], .share-panel[open]")) return;
+      if (document.querySelector(
+        ".image-preview[open], .share-panel[open], .modal-backdrop, .palette-backdrop, .menu-backdrop",
+      )) return;
       if (event.key !== "Escape" || event.metaKey || event.ctrlKey || event.altKey) return;
       const store = useAppStore.getState();
       if (
