@@ -16,7 +16,8 @@ concurrency:
 jobs:
   web:
     name: Frontend and share service
-    runs-on: ubuntu-latest
+    # The locked Playwright build ships a Chromium headless shell for Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,6 +31,7 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: node scripts/release.mjs check
+      - run: node scripts/check-website.mjs
       - run: node --test scripts/test-release.mjs
       - run: pnpm install --frozen-lockfile
       - run: pnpm audit --audit-level high

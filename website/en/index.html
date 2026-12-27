@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Zheye · Trace a claim back to your Markdown notes</title>
+<meta name="description" content="Can a working citation still be wrong? Check a claim, read its source and save a corrected Markdown report. Try a one-minute example from Zheye, an open-source notebook.">
+<link rel="canonical" href="https://zheye.zmzai.cloud/en/">
+<link rel="alternate" hreflang="zh-CN" href="https://zheye.zmzai.cloud/">
+<link rel="alternate" hreflang="en" href="https://zheye.zmzai.cloud/en/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="The link works. Does the claim?">
+<meta property="og:description" content="Try a one-minute citation exercise from Zheye, an open-source Markdown notebook.">
+<meta property="og:url" content="https://zheye.zmzai.cloud/en/">
+<meta property="og:image" content="https://zheye.zmzai.cloud/en/source-check.png">
+<meta property="og:image:alt" content="A draft says waits fell by 60%. The source counts how many stores reported shorter waits.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../zheye.svg">
+<link rel="stylesheet" href="style.css">
+<script src="demo.js" defer></script>
+</head>
+<body>
+<main>
+<nav><a class="brand" href="./"><img src="../zheye.svg" width="34" height="34" alt="">Zheye</a>
+<div><a href="../" lang="zh-CN" hreflang="zh-CN">中文</a><a href="https://github.com/zmzai-cloud/zheye">GitHub</a><a href="#desktop">Download ↓</a></div></nav>
+<header><div class="label">One-minute exercise · Fictional example</div><h1>The link works. <i>Does the claim?</i></h1><p>Zheye is a local-first Markdown notebook. Try checking a draft against the note it cites. Which sentence would you publish?</p></header>
+<div class="grid">
+<article><div class="line"><span class="label">Draft / Pilot report</span><button id="reset">Start over ↺</button></div>
+<blockquote id="claim" aria-live="polite">“Wait times fell by 60% across the pilot stores.”</blockquote>
+<button class="primary" id="show">[1] Check the source →</button>
+<p class="note">Scripted preview · No uploads or model calls</p>
+<div id="answer" hidden>
+<strong>12 stores ÷ 20 stores = 60%</strong>
+<p>We know how many stores reported an improvement. Its size is unknown.</p>
+<button class="primary" id="save">Save corrected Markdown ↓</button>
+<div id="message" role="status"></div>
+</div></article>
+<aside id="stage" tabindex="-1" aria-live="polite">
+<div id="waiting"><span class="label">Source notebook</span>
+<svg viewBox="0 0 360 154" width="100%" aria-hidden="true"><g transform="rotate(-8 170 80)"><path d="M87 28H263V143H87Z" fill="#12574e"/><path d="M79 19H256V133H79Z" fill="#faf7eb" stroke="#12574e" stroke-width="2"/><path d="M104 44h75M104 68H225M104 87h108M104 106h96" stroke="#7ea29a" stroke-width="5"/><path d="M104 87h108" stroke="#eda448" stroke-width="8"/></g><g stroke="#143e37" stroke-width="9" fill="#fff9"><path d="M250 98l52 39" stroke-width="16" stroke-linecap="round"/><circle cx="218" cy="72" r="44"/><path d="M187 79h64" stroke="#dc692e"/></g></svg>
+<h2>What does 60% measure?</h2><p>Open citation [1] to inspect the original paragraph.</p></div>
+<div id="source" hidden><div class="line"><span class="label">field-notes.md</span><span class="tag">[1] Lines 8–10</span></div>
+<div class="source"><small>08</small><span>Twenty stores tried a new checkout layout for two weeks.</span><small>09</small><span><mark>Twelve of the twenty stores reported shorter waits.</mark></span><small>10</small><span>We did not collect waiting times in minutes.</span></div>
+<div id="choices"><strong>Which claim can you support?</strong>
+<button class="option" id="wrong">Waits were 60% shorter.</button>
+<button class="option" id="right">60% of stores reported shorter waits.</button>
+<p role="status" id="hint" class="note"></p></div>
+<p class="done" hidden id="confirmed">✓ Source checked · See the revised draft</p></div>
+</aside></div>
+
+<noscript>Enable JavaScript to check the sample. You can download the desktop app below.</noscript>
+<section id="desktop">
+<div class="label">Zheye for desktop · v0.4.0 · MIT license</div>
+<h2>Keep the source beside your draft.</h2>
+<p>Write offline in plain Markdown, connect notes with backlinks and follow citations in AI answers back to the underlying text. You decide what the source supports.</p>
+<div class="actions">
+<a class="primary" href="/downloads/0.4.0/Zheye-0.4.0-macOS-arm64.dmg">macOS · Apple silicon ↓</a>
+<a class="primary" href="/downloads/0.4.0/Zheye-0.4.0-Windows-x64-Setup.exe">Windows · x64 ↓</a>
+<a href="/downloads/0.4.0/SHA256SUMS.txt">SHA-256 checksums</a>
+</div>
+<p class="fine">The Mac build is unnotarized and the Windows installer is unsigned. Some setup screens and sample notes are in Chinese. <a href="https://github.com/zmzai-cloud/zheye/blob/main/README.en.md">English setup guide ↗</a></p>
+<p>To try the desktop workflow, <a href="field-notes.md" download>save the sample note</a> in a test workspace. With AI configured, ask “What does the pilot tell us about wait times?” Open a citation and check the units.</p>
+<p class="fine">In AI &amp; models, sign in to choose a model or connect Ollama, LM Studio or an OpenAI-compatible service without a Zheye account. Your question and selected notes go to that model. To keep them on your device, use an offline local model.</p>
+</section>
+<footer><a href="https://blog.zmzai.cloud/en/cases/grading">Read the citation case study ↗</a><a href="https://github.com/zmzai-cloud/zheye/issues/new?title=Source%20check%20feedback&amp;body=What%20felt%20unclear%3F%20Please%20omit%20private%20notes%20and%20personal%20information.">Give feedback on GitHub ↗</a></footer>
+</main>
+</body>
+</html>

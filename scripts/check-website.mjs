@@ -1,0 +1,32 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const read = file => readFileSync(file, "utf8");
+const html = read("website/en/index.html");
+const script = read("website/en/demo.js");
+const deploy = read("ops/deploy.sh");
+const cn = read("website/index.html");
+const notes = read("website/en/field-notes.md").trimEnd().split("\n");
+
+assert.match(cn, /href="en\/" hreflang="en"/);
+assert.match(html, /href="\.\.\/" lang="zh-CN"/);
+assert.match(html, /<html lang="en">/);
+assert.match(deploy, /256 \*\.\* en\/\* downloads/);
+const staged = deploy.match(/cp website\/en\/\{([^}]+)\}/)[1].split(",");
+for (const file of ["index.html", "style.css", "demo.js", "source-check.png", "field-notes.md"]) {
+  assert(staged.includes(file), "Missing deployment asset " + file);
+  assert(readFileSync("website/en/" + file).length > 0);
+  if (file !== "index.html") assert(html.includes(file));
+}
+const links = page => [...page.matchAll(/href="(\/downloads\/[^"]+)"/g)].map(m => m[1]).sort();
+assert.equal(links(html).length, 3);
+assert.deepEqual(links(html), links(cn));
+for (const [, id] of script.matchAll(/el\("([^"]+)"\)/g)) {
+  assert.equal(html.split('id="' + id + '"').length, 2, "Expected exactly one " + id);
+}
+assert.equal(notes.length, 10);
+for (const [i, line] of notes.slice(7).entries()) {
+  assert(html.includes("<small>" + String(8 + i).padStart(2, "0") + "</small>"));
+  assert(html.includes(line));
+}
+console.log("Verified bilingual navigation, deployment assets, downloads, DOM bindings and quoted lines.");

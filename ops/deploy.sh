@@ -11,9 +11,11 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/downloads/$version"
 cp website/{index.html,style.css,demo.js,flight.svg,lake.svg,west-lake.svg,ask.jpg,check.jpg,journal.jpg,zheye.mp4,zheye.svg} "$stage/"
+mkdir -p "$stage/en"
+cp website/en/{index.html,style.css,demo.js,field-notes.md,source-check.png} "$stage/en/"
 cp "$artifacts"/{SHA256SUMS.txt,Zheye-$version-Windows-x64-Setup.exe,Zheye-$version-macOS-arm64.dmg} "$stage/downloads/$version/"
 (cd "$stage/downloads/$version"; shasum -a 256 -c SHA256SUMS.txt)
-(cd "$stage"; shasum -a 256 *.* downloads/*/* > .checksums)
+(cd "$stage"; shasum -a 256 *.* en/* downloads/*/* > .checksums)
 previous=$(ssh "$host" "readlink -f '$base/current'")
 ssh "$host" "mkdir -p '$base/releases' && mkdir '$release'"
 rsync -rtc --link-dest="$base/current" --chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r "$stage/" "$host:$release/"

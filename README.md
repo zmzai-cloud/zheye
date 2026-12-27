@@ -1,5 +1,7 @@
 # 折页 · Zheye
 
+[English guide](README.en.md) · [Try the one-minute citation demo](https://zheye.zmzai.cloud/en/?utm_source=github&utm_medium=readme&utm_campaign=source_check)
+
 折页是 ZMZAI 推出的开源个人知识库，采用本地优先的设计。你的笔记以普通 Markdown 文件保存在电脑上。用双向链接整理资料，向 AI 提问，再点击回答中的引用核对原文。
 
 [官网](https://zheye.zmzai.cloud) · [下载桌面应用](https://github.com/zmzai-cloud/zheye/releases/latest) · [更新日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [MIT 许可](LICENSE)
