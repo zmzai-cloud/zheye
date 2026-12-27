@@ -759,10 +759,8 @@ fn show_operand(out: &mut String, operand: &Operand) {
             for item in items {
                 match item {
                     Operand::Text(bytes) => append_text(out, bytes),
-                    Operand::Number(value) if *value <= -180.0 => {
-                        if !out.ends_with(' ') && !out.ends_with('\n') {
-                            out.push(' ');
-                        }
+                    Operand::Number(value) if *value <= -180.0 && !out.ends_with([' ', '\n']) => {
+                        out.push(' ');
                     }
                     _ => {}
                 }

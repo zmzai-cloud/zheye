@@ -87,7 +87,7 @@ pub fn list_trash(root: &Path) -> Result<Vec<TrashEntry>> {
             is_folder: meta.is_folder,
         });
     }
-    entries.sort_by(|a, b| b.deleted_at_ms.cmp(&a.deleted_at_ms));
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.deleted_at_ms));
     Ok(entries)
 }
 

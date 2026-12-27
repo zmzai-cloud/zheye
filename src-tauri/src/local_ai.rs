@@ -194,7 +194,7 @@ fn find_model_patch(dsh_home: &Path) -> Option<PathBuf> {
             candidates.push((modified, patch));
         }
     }
-    candidates.sort_by(|left, right| right.0.cmp(&left.0));
+    candidates.sort_by_key(|entry| std::cmp::Reverse(entry.0));
     for (_, patch) in candidates {
         if let Ok(text) = fs::read_to_string(&patch) {
             if text.contains("llm-pi-ai") {

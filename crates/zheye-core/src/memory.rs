@@ -256,10 +256,7 @@ where
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
         buf.extend_from_slice(&chunk);
-        loop {
-            let Some(end) = event_end(&buf) else {
-                break;
-            };
+        while let Some(end) = event_end(&buf) {
             let block: Vec<u8> = buf.drain(..end).collect();
             let text = String::from_utf8_lossy(&block);
             let mut event = "message".to_string();

@@ -5396,7 +5396,6 @@ dependencies = [
  "flate2",
  "futures-util",
  "hex",
- "notify",
  "percent-encoding",
  "quick-xml",
  "reqwest 0.12.28",
