@@ -1377,6 +1377,8 @@ await page.locator(".palette-input-row input").fill("思维导图");
 await page.waitForTimeout(300);
 await page.keyboard.press("Enter");
 await page.waitForSelector(".mindmap-modal", { timeout: 3000 });
+// The dialog reads the current document tree in an effect after mounting.
+await page.locator(".mindmap-node").nth(2).waitFor({ state: "attached", timeout: 3000 });
 results.mindmapNodes = await page.locator(".mindmap-node").count();
 results.mindmapSingle = await page.locator(".mindmap-modal.is-single").count();
 await page.locator(".mindmap-mode-btn", { hasText: "双侧" }).click();
