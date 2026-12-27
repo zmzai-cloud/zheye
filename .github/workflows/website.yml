@@ -1,0 +1,22 @@
+name: Website
+on:
+  pull_request:
+    paths:
+      - 'website/**'
+      - 'ops/deploy.sh'
+      - 'scripts/check-website.mjs'
+      - '.github/workflows/website.yml'
+permissions:
+  contents: read
+jobs:
+  website:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          bash -n ops/deploy.sh
+          node --check website/en/demo.js
+          node scripts/check-website.mjs

@@ -169,3 +169,4 @@ article,.conversation{animation:rise .3s var(--ease)}
 @keyframes rise{from{opacity:0;transform:translateY(6px)}}
 }
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{animation:none!important;transition:none!important}}
+@media(max-width:560px){header nav{display:none}header{gap:14px}header .brand{margin-right:auto}header .mini{padding:9px 12px}}
