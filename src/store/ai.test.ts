@@ -201,11 +201,15 @@ it("ignores late events after stopping and recovers interrupted requests as retr
 });
 
 it("only carries recent context from the same selection and mode", async () => {
+  vi.spyOn(ipc, "aiOrganizeSourcePath").mockImplementation(async (_space, id) => id.slice(3));
   const selected = { kind: "selected" as const, paths: ["甲.md", "乙.md"], compare: false };
   const comparison = { ...selected, compare: true };
   const send = async (question: string, answer: string, scope = selected) => {
     await get().sendAiMessage(question, scope);
     const { requestId } = get().aiRequest!;
+    get().handleAskStream({ requestId, event: "sources", data: {
+      sources: scope.paths.map((path, i) => ({ index: i + 1, path, pageId: "id-" + path, bankId: "local", text: path })),
+    } });
     get().handleAskStream({ requestId, event: "delta", data: { text: answer } });
     get().handleAskStream({ requestId, event: "done", data: {} });
   };
@@ -310,4 +314,18 @@ it("ignores a cancelled draft and keeps custom prompts out of other actions", as
   get().closeAiWrite();
   expect(ipc.aiActionCancel).toHaveBeenCalledWith(next);
   expect(get().aiWrite).toBeNull();
+});
+
+it.each([true, false])("never sends a previous page's chat to a new file reusing its path (identified: %s)", async (identified) => {
+  const scope = { kind: "current" as const, paths: ["周报.md"], compare: false };
+  await get().sendAiMessage("第一篇", scope);
+  const { requestId } = get().aiRequest!;
+  get().handleAskStream({ requestId, event: "sources", data: {
+    sources: identified ? [{ index: 1, path: "周报.md", pageId: "old", bankId: "local", text: "第一周" }] : [],
+  } });
+  get().handleAskStream({ requestId, event: "delta", data: { text: "第一周 [1]" } });
+  get().handleAskStream({ requestId, event: "done", data: {} });
+  vi.spyOn(ipc, "aiOrganizeSourcePath").mockResolvedValue("归档/周报.md");
+  await get().sendAiMessage("第二篇", scope);
+  expect(vi.mocked(ipc.askStart).mock.calls.at(-1)?.[3]).toEqual([]);
 });

@@ -24,7 +24,7 @@ use zheye_core::history::{self, HistoryEntry, HistorySnapshot};
 use zheye_core::i18n;
 use zheye_core::import::{self, ImportedPage};
 use zheye_core::links::{self, PageLinks};
-use zheye_core::memory::{self, AskHistoryTurn, MemoryClient};
+use zheye_core::memory::{self, MemoryClient};
 use zheye_core::pins;
 use zheye_core::prefs::{self, Prefs};
 use zheye_core::readonly;
@@ -40,8 +40,10 @@ use zheye_core::whiteboard::{self, WhiteboardData};
 mod ai_models;
 mod ask;
 mod auth_store;
+mod cloud_memory;
 mod local_ai;
 mod model_client;
+mod sync_manager;
 #[cfg(target_os = "macos")]
 mod titlebar;
 
@@ -179,6 +181,7 @@ struct AppState {
     style_watcher: Mutex<Option<notify::RecommendedWatcher>>,
     pat: Mutex<Option<String>>,
     model_store: ai_models::ModelStore,
+    import_previews: cloud_memory::Previews,
     asks: Mutex<HashMap<String, tauri::async_runtime::JoinHandle<()>>>,
     ai_actions: Mutex<HashMap<String, tauri::async_runtime::JoinHandle<()>>>,
     agent_pending: Mutex<
@@ -481,9 +484,15 @@ fn vault_create_page(
     space_id: String,
     parent_rel: Option<String>,
     title: Option<String>,
+    initial_content: Option<String>,
 ) -> IpcResult<PageContent> {
     let root = state.space_root(&space_id)?;
-    let page = vault::create_page(&root, parent_rel.as_deref(), title.as_deref())?;
+    let page = vault::create_page_with_content(
+        &root,
+        parent_rel.as_deref(),
+        title.as_deref(),
+        initial_content,
+    )?;
     state.invalidate_index(&space_id);
     Ok(page)
 }
@@ -711,6 +720,7 @@ async fn auth_login(state: State<'_, AppState>) -> IpcResult<AuthStatus> {
     )
     .map_err(|err| IpcError::internal(format!("无法保存登录凭据到钥匙串: {err}")))?;
     *state.lock(&state.pat)? = Some(result.token);
+    state.import_previews.clear();
     Ok(auth_status_for(true, true, result.display_name))
 }
 
@@ -719,6 +729,7 @@ fn auth_logout(app: AppHandle, state: State<'_, AppState>) -> IpcResult<AuthStat
     auth_store::delete_pat()
         .map_err(|_| IpcError::internal("无法从钥匙串移除登录凭据".to_string()))?;
     *state.lock(&state.pat)? = None;
+    state.import_previews.clear();
     if let Ok(mut asks) = state.asks.lock() {
         for (_, handle) in asks.drain() {
             handle.abort();
@@ -732,15 +743,6 @@ fn auth_logout(app: AppHandle, state: State<'_, AppState>) -> IpcResult<AuthStat
 fn space_bank_id(state: State<'_, AppState>, space_id: String) -> IpcResult<Option<String>> {
     let entry = state.space_entry(&space_id)?;
     Ok(space::space_bank_id(Path::new(&entry.path))?)
-}
-
-#[tauri::command]
-async fn space_ensure_bank(state: State<'_, AppState>, space_id: String) -> IpcResult<String> {
-    let entry = state.space_entry(&space_id)?;
-    let pat = state.current_pat().ok_or_else(unauthenticated)?;
-    ensure_bank_for_space(&entry, &pat)
-        .await
-        .map_err(sync_error)
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -771,130 +773,63 @@ fn ask_start(
     scope: ask::Scope,
 ) -> IpcResult<()> {
     scope.validate()?;
-    if let Some(generator) = ai_models::generator(&state, Some(&history_scope))? {
-        let entry = state.space_entry(&space_id)?;
-        let root = PathBuf::from(&entry.path);
-        let space_name = entry.name;
-        let app_handle = app.clone();
-        let request_for_task = request_id.clone();
-        let mut asks = state.lock(&state.asks)?;
-        let handle = tauri::async_runtime::spawn(async move {
-            let emit = |event: &str, data: serde_json::Value| {
-                let _ = app_handle.emit(
-                    "ask://stream",
-                    AskStreamPayload {
-                        request_id: request_for_task.clone(),
-                        event: event.to_string(),
-                        data,
-                    },
-                );
-            };
-            let result: IpcResult<usize> = async {
-                // A slow disk scan must not block cancellation. Dropping this
-                // await prevents a stopped request from reaching the model.
-                let (sources, prompt, query) =
-                    tokio::task::spawn_blocking(move || -> IpcResult<_> {
-                        let sources = ask::gather_local_sources(
-                            &root,
-                            &space_id,
-                            &space_name,
-                            &query,
-                            &scope,
-                        )?;
-                        let prompt =
-                            ask::build_ask_prompt(&space_name, &query, &history, &sources, &scope);
-                        Ok((sources, prompt, query))
-                    })
-                    .await
-                    .map_err(|_| IpcError::internal("读取问答资料失败，请重试"))??;
-                let total_hits = sources.len();
-                emit(
-                    "sources",
-                    serde_json::json!({
-                        "sources": sources,
-                        "totalHits": total_hits,
-                        "query": query,
-                    }),
-                );
-                generator
-                    .run(&prompt, |text| {
-                        emit("delta", serde_json::json!({ "text": text }));
-                    })
-                    .await
-                    .map_err(IpcError::internal)?;
-                Ok(total_hits)
-            }
-            .await;
-            match result {
-                Ok(total_hits) => emit(
-                    "done",
-                    serde_json::json!({ "llmDisabled": false, "totalHits": total_hits }),
-                ),
-                Err(err) => emit(
-                    "error",
-                    serde_json::json!({ "code": err.code, "message": err.message }),
-                ),
-            }
-            {
-                let state = app_handle.state::<AppState>();
-                let Ok(mut asks) = state.asks.lock() else {
-                    return;
-                };
-                asks.remove(&request_for_task);
-            }
-        });
-        if let Some(previous) = asks.remove(&request_id) {
-            previous.abort();
-        }
-        asks.insert(request_id, handle);
-        return Ok(());
-    }
-
-    scope.check_memory()?;
-    let pat = state.current_pat().ok_or_else(unauthenticated)?;
+    let generator = ai_models::generator(&state, Some(&history_scope))?
+        .ok_or_else(|| IpcError::internal("请为本地页面选择模型，或明确选择长期记忆范围"))?;
     let entry = state.space_entry(&space_id)?;
     let root = PathBuf::from(&entry.path);
-    let bank_id = space::space_bank_id(&root)?
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| IpcError {
-            code: "NOT_READY".into(),
-            message: "这个空间还没有记忆库，请先登录并同步".into(),
-            current_hash: None,
-            conflict_path: None,
-        })?;
-    let history: Vec<AskHistoryTurn> = history
-        .into_iter()
-        .map(|turn| AskHistoryTurn {
-            role: turn.role,
-            content: turn.content,
-        })
-        .collect();
-    let client = MemoryClient::new(memory::default_memory_base(), pat).map_err(IpcError::from)?;
+    let space_name = entry.name;
     let app_handle = app.clone();
     let request_for_task = request_id.clone();
+    let mut asks = state.lock(&state.asks)?;
     let handle = tauri::async_runtime::spawn(async move {
-        let result = client
-            .ask_stream(&query, std::slice::from_ref(&bank_id), &history, |event| {
-                let _ = app_handle.emit(
-                    "ask://stream",
-                    AskStreamPayload {
-                        request_id: request_for_task.clone(),
-                        event: event.event,
-                        data: event.data,
-                    },
-                );
-            })
-            .await;
-        if let Err(err) = result {
-            let ipc: IpcError = err.into();
+        let emit = |event: &str, data: serde_json::Value| {
             let _ = app_handle.emit(
                 "ask://stream",
                 AskStreamPayload {
                     request_id: request_for_task.clone(),
-                    event: "error".into(),
-                    data: serde_json::json!({ "code": ipc.code, "message": ipc.message }),
+                    event: event.to_string(),
+                    data,
                 },
             );
+        };
+        let result: IpcResult<usize> = async {
+            // A slow disk scan must not block cancellation. Dropping this
+            // await prevents a stopped request from reaching the model.
+            let (sources, prompt, query) = tokio::task::spawn_blocking(move || -> IpcResult<_> {
+                let sources =
+                    ask::gather_local_sources(&root, &space_id, &space_name, &query, &scope)?;
+                let prompt = ask::build_ask_prompt(&space_name, &query, &history, &sources, &scope);
+                Ok((sources, prompt, query))
+            })
+            .await
+            .map_err(|_| IpcError::internal("读取问答资料失败，请重试"))??;
+            let total_hits = sources.len();
+            emit(
+                "sources",
+                serde_json::json!({
+                    "sources": sources,
+                    "totalHits": total_hits,
+                    "query": query,
+                }),
+            );
+            generator
+                .run(&prompt, |text| {
+                    emit("delta", serde_json::json!({ "text": text }));
+                })
+                .await
+                .map_err(IpcError::internal)?;
+            Ok(total_hits)
+        }
+        .await;
+        match result {
+            Ok(total_hits) => emit(
+                "done",
+                serde_json::json!({ "llmDisabled": false, "totalHits": total_hits }),
+            ),
+            Err(err) => emit(
+                "error",
+                serde_json::json!({ "code": err.code, "message": err.message }),
+            ),
         }
         {
             let state = app_handle.state::<AppState>();
@@ -904,7 +839,6 @@ fn ask_start(
             asks.remove(&request_for_task);
         }
     });
-    let mut asks = state.lock(&state.asks)?;
     if let Some(previous) = asks.remove(&request_id) {
         previous.abort();
     }
@@ -943,89 +877,39 @@ fn ai_action_start(
             conflict_path: None,
         });
     }
-    if let Some(generator) = ai_models::generator(&state, None)? {
-        let prompt = local_ai::build_ai_action_prompt(
-            &action,
-            &selection,
-            context.as_deref(),
-            instruction.as_deref(),
-            target_lang.as_deref(),
-        );
-        let app_handle = app.clone();
-        let request_for_task = request_id.clone();
-        let handle = tauri::async_runtime::spawn(async move {
-            let emit = |event: &str, data: serde_json::Value| {
-                let _ = app_handle.emit(
-                    "ai://stream",
-                    AiActionPayload {
-                        request_id: request_for_task.clone(),
-                        event: event.to_string(),
-                        data,
-                    },
-                );
-            };
-            let result = generator
-                .run(&prompt, |text| {
-                    emit("delta", serde_json::json!({ "text": text }));
-                })
-                .await;
-            match result {
-                Ok(_) => emit("done", serde_json::json!({ "llmDisabled": false })),
-                Err(message) => emit(
-                    "error",
-                    serde_json::json!({ "code": "LOCAL_AI_ERROR", "message": message }),
-                ),
-            }
-            {
-                let state = app_handle.state::<AppState>();
-                let Ok(mut actions) = state.ai_actions.lock() else {
-                    return;
-                };
-                actions.remove(&request_for_task);
-            }
-        });
-        let mut actions = state.lock(&state.ai_actions)?;
-        if let Some(previous) = actions.remove(&request_id) {
-            previous.abort();
-        }
-        actions.insert(request_id, handle);
-        return Ok(());
-    }
-
-    let pat = state.current_pat().ok_or_else(unauthenticated)?;
-    let client = MemoryClient::new(memory::default_memory_base(), pat).map_err(IpcError::from)?;
+    let generator = ai_models::generator(&state, None)?
+        .ok_or_else(|| IpcError::internal("请先选择本地或账号模型，Memory 不提供选区写作"))?;
+    let prompt = local_ai::build_ai_action_prompt(
+        &action,
+        &selection,
+        context.as_deref(),
+        instruction.as_deref(),
+        target_lang.as_deref(),
+    );
     let app_handle = app.clone();
     let request_for_task = request_id.clone();
     let handle = tauri::async_runtime::spawn(async move {
-        let result = client
-            .ai_action_stream(
-                &action,
-                &selection,
-                context.as_deref(),
-                instruction.as_deref(),
-                target_lang.as_deref(),
-                |event| {
-                    let _ = app_handle.emit(
-                        "ai://stream",
-                        AiActionPayload {
-                            request_id: request_for_task.clone(),
-                            event: event.event,
-                            data: event.data,
-                        },
-                    );
-                },
-            )
-            .await;
-        if let Err(err) = result {
-            let ipc: IpcError = err.into();
+        let emit = |event: &str, data: serde_json::Value| {
             let _ = app_handle.emit(
                 "ai://stream",
                 AiActionPayload {
                     request_id: request_for_task.clone(),
-                    event: "error".into(),
-                    data: serde_json::json!({ "code": ipc.code, "message": ipc.message }),
+                    event: event.to_string(),
+                    data,
                 },
             );
+        };
+        let result = generator
+            .run(&prompt, |text| {
+                emit("delta", serde_json::json!({ "text": text }));
+            })
+            .await;
+        match result {
+            Ok(_) => emit("done", serde_json::json!({ "llmDisabled": false })),
+            Err(message) => emit(
+                "error",
+                serde_json::json!({ "code": "LOCAL_AI_ERROR", "message": message }),
+            ),
         }
         {
             let state = app_handle.state::<AppState>();
@@ -1172,11 +1056,9 @@ fn ai_organize_start(
     let root = PathBuf::from(&entry.path);
     let space_name = entry.name.clone();
     let generator =
-        ai_models::generator(&state, report.as_ref().map(|r| r.history_scope.as_str()))?;
+        ai_models::generator(&state, report.as_ref().map(|r| r.history_scope.as_str()))?
+            .ok_or_else(|| IpcError::internal("请选择本地或账号模型后再整理指定页面"))?;
     if let Some(scope) = &report {
-        if generator.is_none() {
-            return Err(IpcError::internal("请切换到支持指定页面的模型后生成报告"));
-        }
         scope.validate(&root, &paths)?;
     }
     let (selection, mut snapshots) =
@@ -1189,50 +1071,8 @@ fn ai_organize_start(
     }
     let app_handle = app.clone();
     let request_for_task = request_id.clone();
-    if let Some(generator) = generator {
-        let prompt = local_ai::build_organize_prompt(&space_name, &instruction, &selection, mode);
-        let handle = tauri::async_runtime::spawn(async move {
-            let emit = |event: &str, data: serde_json::Value| {
-                let _ = app_handle.emit(
-                    "ai-organize://stream",
-                    AiActionPayload {
-                        request_id: request_for_task.clone(),
-                        event: event.to_string(),
-                        data,
-                    },
-                );
-            };
-            let result = generator
-                .run(&prompt, |text| {
-                    emit("delta", serde_json::json!({ "text": text }));
-                })
-                .await;
-            match result {
-                Ok(_) => emit("done", serde_json::json!({ "llmDisabled": false })),
-                Err(message) => emit(
-                    "error",
-                    serde_json::json!({ "code": "LOCAL_AI_ERROR", "message": message }),
-                ),
-            }
-            {
-                let state = app_handle.state::<AppState>();
-                let Ok(mut actions) = state.ai_actions.lock() else {
-                    return;
-                };
-                actions.remove(&request_for_task);
-            }
-        });
-        let mut actions = state.lock(&state.ai_actions)?;
-        if let Some(previous) = actions.remove(&request_id) {
-            previous.abort();
-        }
-        actions.insert(request_id, handle);
-        return Ok(snapshots);
-    }
 
-    let pat = state.current_pat().ok_or_else(unauthenticated)?;
-    let remote_instruction = local_ai::build_organize_remote_instruction(&instruction, mode);
-    let client = MemoryClient::new(memory::default_memory_base(), pat).map_err(IpcError::from)?;
+    let prompt = local_ai::build_organize_prompt(&space_name, &instruction, &selection, mode);
     let handle = tauri::async_runtime::spawn(async move {
         let emit = |event: &str, data: serde_json::Value| {
             let _ = app_handle.emit(
@@ -1244,35 +1084,17 @@ fn ai_organize_start(
                 },
             );
         };
-        let result = client
-            .ai_action_stream(
-                "custom",
-                &selection,
-                Some(&space_name),
-                Some(&remote_instruction),
-                None,
-                |event| {
-                    let data = match event.event.as_str() {
-                        "error" => serde_json::json!({
-                            "code": "AI_ORGANIZE_ERROR",
-                            "message": event
-                                .data
-                                .get("message")
-                                .and_then(|value| value.as_str())
-                                .unwrap_or("AI 整理失败"),
-                        }),
-                        _ => event.data,
-                    };
-                    emit(&event.event, data);
-                },
-            )
+        let result = generator
+            .run(&prompt, |text| {
+                emit("delta", serde_json::json!({ "text": text }));
+            })
             .await;
-        if let Err(err) = result {
-            let ipc: IpcError = err.into();
-            emit(
+        match result {
+            Ok(_) => emit("done", serde_json::json!({ "llmDisabled": false })),
+            Err(message) => emit(
                 "error",
-                serde_json::json!({ "code": ipc.code, "message": ipc.message }),
-            );
+                serde_json::json!({ "code": "LOCAL_AI_ERROR", "message": message }),
+            ),
         }
         {
             let state = app_handle.state::<AppState>();
@@ -2064,148 +1886,6 @@ fn reconcile_space_sync(state: &AppState, space_id: &str, root: &Path) {
     }
 }
 
-async fn ensure_bank_for_space(
-    entry: &SpaceEntry,
-    pat: &str,
-) -> std::result::Result<String, ZheyeError> {
-    let root = Path::new(&entry.path);
-    if let Some(existing) = space::space_bank_id(root)? {
-        if !existing.is_empty() {
-            return Ok(existing);
-        }
-    }
-    let client = MemoryClient::new(memory::default_memory_base(), pat.to_string())?;
-    let bank_id = space::generate_bank_id();
-    client.create_bank(&bank_id, &entry.name).await?;
-    space::set_space_bank_id(root, &bank_id)?;
-    Ok(bank_id)
-}
-
-#[derive(Serialize, serde::Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-struct SyncItem {
-    path: String,
-    action: String,
-    revision: String,
-    failed: bool,
-}
-
-impl From<&SyncJob> for SyncItem {
-    fn from(job: &SyncJob) -> Self {
-        let revision = format!(
-            "{}:{}",
-            job.doc_id,
-            job.local_hash.as_deref().unwrap_or_default()
-        );
-        Self {
-            path: job.path.clone(),
-            action: job.action.clone(),
-            revision,
-            failed: job.state == "failed",
-        }
-    }
-}
-
-#[tauri::command]
-async fn sync_preview(state: State<'_, AppState>, space_id: String) -> IpcResult<Vec<SyncItem>> {
-    let root = state.space_root(&space_id)?;
-    state.sync_store.reconcile(&space_id, &root)?;
-    let jobs = state.sync_store.unsynced(&space_id)?;
-    Ok(jobs.iter().map(SyncItem::from).collect())
-}
-
-fn sync_error(err: ZheyeError) -> IpcError {
-    match err {
-        ZheyeError::Http { status: 401, .. } => unauthenticated(),
-        ZheyeError::Http { status: 403, .. } => {
-            IpcError::internal("当前账号没有此记忆库的写入权限")
-        }
-        ZheyeError::Http { status, .. } => {
-            IpcError::internal(format!("Memory 服务请求失败（HTTP {status}），请稍后重试"))
-        }
-        ZheyeError::Network(_) => IpcError::internal("无法连接 Memory，请检查网络后重试"),
-        _ => IpcError::internal("无法完成同步，请检查本地文件和记忆库"),
-    }
-}
-
-#[tauri::command]
-async fn sync_page(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    space_id: String,
-    item: SyncItem,
-) -> IpcResult<String> {
-    let _guard = state
-        .sync_lock
-        .try_lock()
-        .map_err(|_| IpcError::internal("正在同步，请稍后再试"))?;
-    let entry = state.space_entry(&space_id)?;
-    let root = Path::new(&entry.path);
-    let pat = state.current_pat().ok_or_else(unauthenticated)?;
-    let changed = || IpcError::internal("页面有变化，请刷新后再同步");
-    let job = state
-        .sync_store
-        .page_state(&space_id, &item.path)?
-        .filter(|job| {
-            job.state != "synced"
-                && job.action == item.action
-                && SyncItem::from(job).revision == item.revision
-        })
-        .ok_or_else(changed)?;
-    // Send only the revision shown in the user's preview.
-    let page = match vault::read_page(root, &job.path) {
-        Ok(page) if job.action == "delete" && page.content.trim().is_empty() => None,
-        Err(ZheyeError::NotFound(_)) if job.action == "delete" => None,
-        Ok(page) if job.action == "upsert" && job.local_hash.as_ref() == Some(&page.hash) => {
-            if page.content.len() > sync_core::MAX_SYNC_PAGE_BYTES {
-                return Err(IpcError::internal("页面超过 256 KB，请精简后重试"));
-            }
-            Some(page)
-        }
-        _ => return Err(changed()),
-    };
-    let client =
-        MemoryClient::new(memory::default_memory_base(), pat.clone()).map_err(sync_error)?;
-    let send = async {
-        let bank_id = ensure_bank_for_space(&entry, &pat)
-            .await
-            .map_err(sync_error)?;
-        if state.current_pat().as_ref() != Some(&pat) {
-            return Err(unauthenticated());
-        }
-        if let Some(page) = page {
-            let title = vault::page_title(&page.content);
-            client
-                .upsert_page(&bank_id, &job.doc_id, &job.path, &title, &page.content)
-                .await
-                .map_err(sync_error)?;
-            state.sync_store.complete_upsert(
-                &space_id,
-                &job.path,
-                job.local_hash.as_deref(),
-                &page.hash,
-            )?;
-        } else {
-            client
-                .delete_document(&bank_id, &job.doc_id)
-                .await
-                .map_err(sync_error)?;
-            state.sync_store.complete_delete(&space_id, &job.path)?;
-        }
-        Ok(bank_id)
-    };
-    let result = tokio::time::timeout(Duration::from_secs(30), send)
-        .await
-        .unwrap_or_else(|_| Err(IpcError::internal("连接 Memory 超时，请稍后重试")));
-    if let Err(err) = &result {
-        if state.sync_store.page_state(&space_id, &job.path)?.as_ref() == Some(&job) {
-            state.sync_store.fail_job(&job, &err.message, false)?;
-        }
-    }
-    emit_sync_state(&app);
-    result
-}
-
 #[cfg(unix)]
 fn agent_rpc_error_from_core(err: ZheyeError) -> RpcErrorBody {
     match err {
@@ -2656,6 +2336,7 @@ pub fn run() {
                 model_store: ai_models::ModelStore::default(),
                 asks: Mutex::new(HashMap::new()),
                 ai_actions: Mutex::new(HashMap::new()),
+                import_previews: cloud_memory::Previews::default(),
                 agent_pending: Mutex::new(HashMap::new()),
                 sync_store,
                 sync_lock: tokio::sync::Mutex::new(()),
@@ -2740,7 +2421,7 @@ pub fn run() {
             auth_login,
             auth_logout,
             space_bank_id,
-            space_ensure_bank,
+            sync_manager::space_ensure_bank,
             ai_models::local_ai_status,
             ai_models::ai_model_config,
             ai_models::ai_list_models,
@@ -2748,6 +2429,13 @@ pub fn run() {
             ai_models::ai_save_model,
             ask_start,
             ask_cancel,
+            cloud_memory::memory_directory,
+            cloud_memory::memory_search,
+            cloud_memory::memory_source,
+            cloud_memory::memory_library,
+            cloud_memory::memory_preview,
+            cloud_memory::memory_confirm,
+            cloud_memory::memory_ask_start,
             ai_action_start,
             ai_action_cancel,
             ai_organize_start,
@@ -2755,8 +2443,10 @@ pub fn run() {
             ai_organize_source_path,
             agent_ipc_respond,
             sync_state,
-            sync_preview,
-            sync_page,
+            sync_manager::sync_preview,
+            sync_manager::sync_page,
+            sync_manager::sync_poll,
+            sync_manager::sync_remove,
             history_list,
             vault_page_links,
             vault_page_ids,

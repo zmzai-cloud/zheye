@@ -1,0 +1,19 @@
+.sync-manager .sync-items li {
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 5px 0;
+}
+.sync-manager .sync-items label { flex: 1; }
+.sync-manager .sync-items .sync-reason { flex-basis: 100%; line-height: 1.5; }
+.sync-manager .sync-items [data-state="failed"] small,
+.sync-confirm button:last-child { color: var(--zm-danger); }
+.sync-manager .sync-items [data-state="processing"] small,
+.sync-manager .sync-items [data-state="uploading"] small { color: var(--accent-ink); }
+.sync-manager .settings-switch { display: inline-flex; align-items: center; gap: 4px; }
+.sync-confirm {
+  border-radius: 8px;
+  border: 1px solid var(--zm-rule);
+  padding: 9px 12px;
+  text-align: right;
+}
+.sync-confirm p { text-align: left; margin-bottom: 4px; }

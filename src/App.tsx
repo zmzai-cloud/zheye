@@ -2,6 +2,7 @@ import { SlidingPanel } from "./components/SlidingPanel";
 import { lazy, Suspense, useEffect } from "react";
 
 import { CommandPalette } from "./components/CommandPalette";
+import { MemoryLayer } from "./components/MemorySource";
 import { ContentArea } from "./components/ContentArea";
 import { DialogLayer } from "./components/DialogLayer";
 import {
@@ -413,6 +414,7 @@ export default function App() {
       <AiOrganizeDialog />
       <SettingsDialog />
       <PageCustomizeDialog />
+      <MemoryLayer />
       <div className="grain-overlay" aria-hidden="true" />
       <Toasts />
     </div>

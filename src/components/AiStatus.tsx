@@ -9,7 +9,7 @@ export function AiChannel({ compact = false, busy = false }: { compact?: boolean
   const settings = useAppStore((s) => s.setSettingsOpen);
   const t = useT();
   const provider = local?.kind === "auto"
-    ? local.available ? "ZMZAI Code" : "Memory"
+    ? "ZMZAI Code"
     : local?.kind === "custom" ? t("自定义模型") : local?.provider || "";
   const model = connected && local?.available ? local.model : null;
   const label = connected ? [provider, model].filter(Boolean).join(" · ") : t("选择模型");

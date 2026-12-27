@@ -27,6 +27,14 @@ async function shot(name) {
   await page.screenshot({ path: join(process.env.TOME_SCREENSHOTS, "history-" + name + ".png") });
 }
 async function openPanel() {
+  // Persistent local conversations require a selected model. A cloud-only
+  // login no longer silently sends this draft to Memory.
+  await page.evaluate(async () => {
+    const { ipc } = await import("/src/lib/ipc.ts");
+    const { useAppStore } = await import("/src/store/app.ts");
+    await ipc.aiSaveModel({ ...await ipc.aiModelConfig(), kind: "account", accountModel: "preview-chat" });
+    await useAppStore.getState().refreshLocalAi();
+  });
   await page.locator(".tree-page", { hasText: "从这里开始" }).click();
   if (!await trigger.count()) await page.keyboard.press("ControlOrMeta+J");
   await trigger.waitFor();

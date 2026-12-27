@@ -120,7 +120,7 @@ export function AiModelSettings() {
   const stored = account || legacy ? null : saved[kind];
   const changedUrl = profile?.baseUrl.trim() !== stored?.baseUrl;
   const hasKey = stored?.hasKey && !changedUrl;
-  const activeKind = available || (saved.kind === "auto" && auth?.loggedIn) ? saved.kind : null;
+  const activeKind = available ? saved.kind : null;
   const canConnect = account ? accountReady && !authBusy : Boolean(profile?.baseUrl.trim());
   const canRun = canConnect && (account ? models.includes(draft.accountModel) : profile?.model.trim());
   const options = models.map((value) => ({ value, label: value }));
@@ -169,7 +169,7 @@ export function AiModelSettings() {
           </button>
         </div>
       )}
-      {legacy && <p className="m3-muted">{t("优先使用本机的 ZMZAI Code 或 CLI。不可用时，使用已登录的远程 Memory。")}</p>}
+      {legacy && <p className="m3-muted">{t("使用本机的 ZMZAI Code 或 CLI。若不可用，请选择其他模型。")}</p>}
       {profile && (
         <>
           <p className="m3-muted">
@@ -240,7 +240,7 @@ export function AiModelSettings() {
       )}
       {(!account || accountReady) && (
         <div className="ai-model-actions">
-          <p className="m3-muted">{t("问答、写作和整理共用此设置。")}</p>
+          <p className="m3-muted">{t("本地页面问答、写作和整理共用此设置。长期记忆与资料库问答使用 Memory 服务。")}</p>
           {!legacy && (
             <button type="button" className="btn" data-ai-action="test" title={t("仅发送测试消息，不含文档内容")}
               disabled={!!busy || !canRun} onClick={() => void run("test")}>

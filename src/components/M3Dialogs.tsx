@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 
 import { ipc, pickImageFiles } from "../lib/ipc";
+import { openMemoryBrowser } from "./MemorySource";
 import { isImeComposing } from "../lib/keyboard";
 import { displayName, parseFrontmatter, splitFrontmatter } from "../lib/markdown";
 import { DEFAULT_SPACE_THEME, normalizeSpaceTheme } from "../lib/theme";
@@ -290,6 +291,10 @@ export function LibraryDialog() {
             <FolderOpen size={16} />
             <h3>资料库</h3>
           </div>
+          <button type="button" className="memory-launch" onClick={() => {
+            closeLibrary();
+            openMemoryBrowser({ kind: "library" });
+          }}>云端资料库</button>
           <button type="button" className="icon-btn" title="关闭" onClick={closeLibrary}>
             <X size={16} />
           </button>

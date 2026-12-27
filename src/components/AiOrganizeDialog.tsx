@@ -544,7 +544,7 @@ function OrganizeModal({ seed }: { seed: AiOrganizeSeed }) {
           {!connected && (
             <div className="organize-connect" role="status">
               <AlertCircle size={14} />
-              <span>{report ? "请选择账号、自定义或本地模型。专题报告不支持 Memory 问答通道。" : "点上方「选择模型」连接 AI。自定义和本地模型无需登录。"}</span>
+              <span>{report ? "请为所选本地页面选择账号、自定义或本地模型。可在长期记忆中单独生成云端报告。" : "点上方「选择模型」连接 AI。自定义和本地模型无需登录。"}</span>
             </div>
           )}
         </section>

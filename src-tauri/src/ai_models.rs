@@ -422,7 +422,7 @@ fn status(state: &AppState, config: &Config) -> LocalAiStatus {
     }
 }
 
-// None selects the legacy Memory branch. An explicit model never falls back.
+// None means no local generator. Cloud queries require an explicit Memory scope.
 pub enum Generator {
     Code(PathBuf),
     Direct(Endpoint),

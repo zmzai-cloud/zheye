@@ -711,22 +711,6 @@ pub fn build_organize_prompt(
     prompt
 }
 
-pub fn build_organize_remote_instruction(instruction: &str, mode: &str) -> String {
-    let mut text = format!(
-        "请只依据我提供的编号页面内容，按照以下要求整理成一篇 Markdown 文档：{}。\n\
-         第一行用一级标题 `# 标题` 写出文档标题，资料不足时直接说明。{CITATION_RULES}\n\
-         不要解释过程，不要调用工具，不要用代码围栏包住全文，只输出 Markdown 正文。",
-        instruction.trim()
-    );
-    if mode == "html" {
-        text.push_str(
-            "\n这份文档会用于生成可分享的 HTML 页面，请使用清晰的标题层级、短段落和要点列表。",
-        );
-    }
-    text.push_str("\n\n以下是编号资料：\n");
-    text
-}
-
 pub fn build_ai_action_prompt(
     action: &str,
     selection: &str,
@@ -922,11 +906,6 @@ mod tests {
         assert!(prompt.contains("[1:1] 第一页正文"));
         assert!(selection.starts_with("[1] 《一》（资料/一.md）"));
         assert!(selection.contains("[2] 《二》"));
-        let remote = build_organize_remote_instruction("整理思路", "html");
-        assert!(remote.contains("整理思路"));
-        assert!(remote.contains("HTML 页面"));
-        assert!(remote.contains("[编号]"));
-        assert!(remote.contains(CITATION_RULES));
         assert!(prompt.contains(CITATION_RULES));
     }
 }

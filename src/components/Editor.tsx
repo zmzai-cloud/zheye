@@ -1678,6 +1678,16 @@ export function PageEditor() {
         );
       },
       getEditorJson: () => editor.getJSON(),
+      insertQuote: (excerpt, attribution) => {
+        if (sourceModeRef.current || !editor.isEditable || !excerpt.trim()) return false;
+        // Never parse a cloud excerpt as markup or replace the current selection.
+        const { schema, doc, tr } = editor.state;
+        const quote = schema.nodes.blockquote.create(null, [excerpt, attribution].map(text =>
+          schema.nodes.paragraph.create(null, schema.text(text)),
+        ));
+        editor.view.dispatch(closeHistory(tr).insert(doc.content.size, quote).scrollIntoView());
+        return true;
+      },
       insertImage: (src, alt) => {
         try {
           editor.chain().focus().insertContent({ type: "image", attrs: { src, alt } }).run();

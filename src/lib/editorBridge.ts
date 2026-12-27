@@ -28,6 +28,7 @@ let applyAgentWriteFn:
 let getDocumentTreeFn: (() => MindMapNode) | null = null;
 let getEditorJsonFn: (() => unknown) | null = null;
 let insertImageFn: ((src: string, alt: string) => boolean) | null = null;
+let insertQuoteFn: ((excerpt: string, attribution: string) => boolean) | null = null;
 const documentTreeListeners = new Set<() => void>();
 
 export interface EditorSelectionInfo {
@@ -56,6 +57,7 @@ export function setEditorBridge(bridge: {
   getDocumentTree: () => MindMapNode;
   getEditorJson: () => unknown;
   insertImage: (src: string, alt: string) => boolean;
+  insertQuote: (excerpt: string, attribution: string) => boolean;
 }) {
   getMarkdownFn = bridge.getMarkdown;
   scrollToHeadingFn = bridge.scrollToHeading;
@@ -68,6 +70,7 @@ export function setEditorBridge(bridge: {
   getDocumentTreeFn = bridge.getDocumentTree;
   getEditorJsonFn = bridge.getEditorJson;
   insertImageFn = bridge.insertImage;
+  insertQuoteFn = bridge.insertQuote;
 }
 
 export function clearEditorBridge() {
@@ -82,6 +85,7 @@ export function clearEditorBridge() {
   getDocumentTreeFn = null;
   getEditorJsonFn = null;
   insertImageFn = null;
+  insertQuoteFn = null;
 }
 
 export function getEditorMarkdown(): string | null {
@@ -143,4 +147,8 @@ export function getEditorJson(): unknown | null {
 
 export function insertImageToEditor(src: string, alt: string): boolean {
   return insertImageFn ? insertImageFn(src, alt) : false;
+}
+
+export function insertQuote(excerpt: string, attribution: string) {
+  return insertQuoteFn?.(excerpt, attribution) ?? false;
 }

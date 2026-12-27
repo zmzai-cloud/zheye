@@ -250,11 +250,12 @@ export const ipc = {
   vaultRead: (spaceId: string, path: string) => call<PageContent>("vault_read", { spaceId, path }),
   vaultWrite: (spaceId: string, path: string, content: string, expectedHash: string | null) =>
     call<WriteResult>("vault_write", { spaceId, path, content, expectedHash }),
-  vaultCreatePage: (spaceId: string, parentRel: string | null, title?: string | null) =>
+  vaultCreatePage: (spaceId: string, parentRel: string | null, title?: string | null, initialContent?: string) =>
     call<PageContent>("vault_create_page", {
       spaceId,
       parentRel: parentRel ?? null,
       title: title ?? null,
+      initialContent,
     }),
   vaultCreateFolder: (spaceId: string, parentRel: string | null, name: string) =>
     call<string>("vault_create_folder", { spaceId, parentRel: parentRel ?? null, name }),
@@ -346,6 +347,8 @@ export const ipc = {
     call<AiModelConfig>("ai_save_model", { config, apiKey }),
   spaceBankId: (spaceId: string) => call<string | null>("space_bank_id", { spaceId }),
   syncPreview: (spaceId: string) => call<SyncItem[]>("sync_preview", { spaceId }),
+  syncPoll: (spaceId: string) => call<SyncItem[]>("sync_poll", { spaceId }),
+  syncRemove: (spaceId: string, item: SyncItem) => call<void>("sync_remove", { spaceId, item }),
   syncPage: (spaceId: string, item: SyncItem) => call<string>("sync_page", { spaceId, item }),
   askStart: (
     requestId: string,
@@ -560,6 +563,7 @@ interface MockState {
 }
 
 const mockSynced = new Map<string, string>();
+const mockProcessing = new Map<string, string>();
 // Like the desktop configuration, this is shared by all spaces. Browser
 // preview never retains or sends the entered API key.
 let previewModels: AiModelConfig = {
@@ -1308,7 +1312,7 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
         name = `${title} ${n++}.md`;
       }
       const path = parent ? `${parent}/${name}` : name;
-      const content = `# ${title}\n\n`;
+      const content = typeof args.initialContent === "string" ? args.initialContent : `# ${title}\n\n`;
       const hash = mockHash(content);
       state.pages.set(path, { content, hash });
       mockEmit([path]);
@@ -1706,13 +1710,31 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
       return ok(state.bankIds.get(spaceId) ?? null);
     }
     case "sync_preview":
-      return ok(Array.from(state.pages, ([path, page]) => ({
-        path, action: "upsert", revision: page.hash, failed: false,
-      })).filter(item => mockSynced.get(item.path) !== item.revision));
+    case "sync_poll": {
+      const spaceId = args.spaceId as string;
+      const plan: SyncItem[] = [];
+      for (const [path, page] of state.pages) {
+        const key = spaceId + "\0" + path;
+        if (cmd === "sync_poll" && mockProcessing.has(key)) {
+          mockSynced.set(key, mockProcessing.get(key)!);
+          mockProcessing.delete(key);
+        }
+        plan.push({
+          path, action: "upsert", revision: page.hash, failed: false, error: null,
+          remote: mockSynced.has(key),
+          state: mockProcessing.has(key) ? "processing" : mockSynced.get(key) === page.hash ? "synced" : "pending",
+        });
+      }
+      return ok(plan);
+    }
+    case "sync_remove": {
+      mockSynced.delete(args.spaceId + "\0" + (args.item as SyncItem).path);
+      return ok(undefined);
+    }
     case "sync_page": {
       const item = args.item as SyncItem;
-      mockSynced.set(item.path, item.revision);
       const spaceId = args.spaceId as string;
+      mockProcessing.set(spaceId + "\0" + item.path, item.revision);
       let bankId = state.bankIds.get(spaceId);
       if (!bankId) {
         bankId = `lec_mock${Math.random().toString(36).slice(2, 10)}`;
@@ -1920,7 +1942,7 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
     }
     case "sync_state":
       return ok<SyncStatePayload>({
-        spaces: [{ spaceId: state.space.id, pending: 0, failed: 0, synced: 2, lastError: null }],
+        spaces: [{ spaceId: state.space.id, pending: 0, uploading: 0, processing: 0, failed: 0, synced: 2, lastError: null }],
         unauthorized: false,
       });
     case "history_list": {
@@ -2489,6 +2511,17 @@ export function mockSetStyle(style: StyleConfig | null): void {
   for (const handler of mockStyleListeners) handler(payload);
 }
 
+export function mockMemoryStream(requestId: string, events: Omit<AskStreamPayload, "requestId">[]) {
+  const state = ensureMock();
+  state.cancelledAsks.delete(requestId);
+  const timers = events.map((payload, i) => window.setTimeout(() => {
+    if (!state.auth.loggedIn || state.cancelledAsks.has(requestId)) return;
+    for (const handler of mockAskListeners) handler({ requestId, ...payload });
+    if (i === events.length - 1) state.askTimers.delete(requestId);
+  }, (i + 1) * 50));
+  state.askTimers.set(requestId, timers);
+}
+
 export function mockOnAskStream(handler: (payload: AskStreamPayload) => void): () => void {
   mockAskListeners.push(handler);
   return () => {
@@ -2520,7 +2553,7 @@ export function mockOnAiOrganizeStream(
 export function mockOnSyncState(handler: (payload: SyncStatePayload) => void): () => void {
   const timer = window.setTimeout(() => {
     handler({
-      spaces: [{ spaceId: "sp_mock", pending: 0, failed: 0, synced: 2, lastError: null }],
+      spaces: [{ spaceId: "sp_mock", pending: 0, uploading: 0, processing: 0, failed: 0, synced: 2, lastError: null }],
       unauthorized: false,
     });
   }, 30);

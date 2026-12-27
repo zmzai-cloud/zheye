@@ -82,15 +82,6 @@ impl Scope {
         }
         Ok(())
     }
-
-    pub fn check_memory(&self) -> IpcResult<()> {
-        if self.kind != Kind::Space || self.compare || !self.paths.is_empty() {
-            return Err(invalid(
-                "Memory 仅支持全空间问答，请切换模型后再指定页面或对比",
-            ));
-        }
-        Ok(())
-    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -679,7 +670,7 @@ mod tests {
     }
 
     #[test]
-    fn requires_an_explicit_well_formed_scope_and_keeps_memory_space_only() {
+    fn requires_an_explicit_local_scope_and_rejects_cloud_parameters() {
         for bad in [
             r#"{"kind":"space","paths":[]}"#,
             r#"{"kind":"current","paths":["a.md"],"compare":false,"extra":true}"#,
@@ -690,9 +681,10 @@ mod tests {
         let current: Scope =
             serde_json::from_str(r#"{"kind":"current","paths":["A.md"],"compare":false}"#).unwrap();
         assert!(current.validate().is_ok());
-        assert!(current.check_memory().is_err());
-        assert!(space().check_memory().is_ok());
-        assert!(selected(&["A.md", "B.md"], true).check_memory().is_err());
+        assert!(serde_json::from_str::<Scope>(
+            r#"{"kind":"memory","bankIds":["a"],"paths":[],"compare":false}"#
+        )
+        .is_err());
         for bad in [
             Scope {
                 paths: vec!["a.md".into()],

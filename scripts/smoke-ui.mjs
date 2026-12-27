@@ -124,7 +124,15 @@ results.slashVisible = await page.locator(".slash-menu").isVisible().catch(() =>
 await page.screenshot({ path: `${outDir}m1-slash.png` });
 if (results.slashVisible) await page.keyboard.press("Escape");
 
-// AI memory panel (mock stream): ask, verify sources/citations, open citation.
+// Use the preview account model for local questions and writing. Memory has
+// its own opt-in retrieval scope, exercised by smoke-memory-ask.mjs.
+const selectPreviewModel = (preview) => preview.evaluate(async () => {
+  const { ipc } = await import("/src/lib/ipc.ts");
+  const { useAppStore } = await import("/src/store/app.ts");
+  await ipc.aiSaveModel({ ...await ipc.aiModelConfig(), kind: "account", accountModel: "preview-chat" });
+  await useAppStore.getState().refreshLocalAi();
+});
+await selectPreviewModel(page);
 await page.keyboard.press("Meta+J");
 await page.waitForSelector(".ai-panel", { timeout: 3000 });
 await page.waitForTimeout(450);
@@ -157,9 +165,12 @@ await page.locator(".glass-menu-item", { hasText: "同步管理" }).click();
 const syncItems = page.locator(".sync-items input");
 await syncItems.first().waitFor();
 const countBeforeSync = await syncItems.count();
+if (await page.locator(".sync-items input:checked").count()) throw new Error("Sync needs explicit opt-in");
+await page.getByRole("button", { name: "全选待上传" }).click();
 await syncItems.first().uncheck();
 await page.locator(".sync-manager .primary-btn").click();
-await page.getByText(`本次已同步 ${countBeforeSync - 1} 项。`, { exact: false }).waitFor({ timeout: 3000 });
+await page.getByText(`服务器已接收 ${countBeforeSync - 1} 项。`, { exact: false }).waitFor({ timeout: 3000 });
+await page.locator('.sync-items [data-state="synced"]').first().waitFor({ timeout: 6000 });
 if (await syncItems.count() !== 1 || await syncItems.first().isChecked()) throw new Error("Unselected sync item lost");
 await page.keyboard.press("Escape");
 await account.click();
@@ -1972,8 +1983,8 @@ await guide.getByText("打开出行清单").click();
 await tour.locator(".tome-prose input[type=checkbox]").first().check();
 await guide.getByText("清单已更新").waitFor();
 await guide.getByText("下一步").click();
-await guide.getByText("打开问答").click();
-await guide.getByText("完成引导").click();
+await guide.getByRole("button", { name: "打开问答" }).click();
+await guide.getByRole("button", { name: "完成引导" }).click();
 await guide.waitFor({ state: "hidden" });
 await tour.locator('.space-pill[title="Personal"]').click();
 await tour.locator(".tree-page", { hasText: "欢迎" }).waitFor();
@@ -2020,6 +2031,7 @@ await tour.close();
       );
     await v020.goto(base, { waitUntil: "networkidle" });
     await v020.waitForSelector(".app-shell", { timeout: 15000 });
+    await selectPreviewModel(v020);
     await v020.waitForTimeout(250);
 
     // Import markdown, txt and a broken PDF through the visible sidebar entry.

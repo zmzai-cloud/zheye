@@ -10,6 +10,9 @@ use unicode_normalization::UnicodeNormalization;
 use crate::error::{Result, ZheyeError};
 use crate::vault;
 
+mod transfer;
+pub use transfer::Receipt;
+
 /// Pages larger than this are skipped and surfaced as a sync failure.
 pub const MAX_SYNC_PAGE_BYTES: usize = 256 * 1024;
 
@@ -36,6 +39,10 @@ pub struct SyncJob {
     pub error: Option<String>,
     pub attempts: i64,
     pub next_attempt_ms: i64,
+    /// A new page now occupies the original path. Only doc_id identifies this copy.
+    pub detached: bool,
+    /// The upload may have reached Memory even though its reply was lost.
+    pub uncertain: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -43,6 +50,8 @@ pub struct SyncJob {
 pub struct SyncSpaceStatus {
     pub space_id: String,
     pub pending: i64,
+    pub uploading: i64,
+    pub processing: i64,
     pub failed: i64,
     pub synced: i64,
     pub last_error: Option<String>,
@@ -81,7 +90,32 @@ impl SyncStore {
                next_attempt_ms INTEGER NOT NULL DEFAULT 0,
                updated_at_ms INTEGER NOT NULL DEFAULT 0,
                PRIMARY KEY (space_id, path)
-             );",
+             );
+             CREATE TABLE IF NOT EXISTS sync_owner (
+               space_id TEXT PRIMARY KEY, bank_id TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS sync_upload (
+               space_id TEXT NOT NULL, doc_id TEXT NOT NULL, source_path TEXT NOT NULL,
+               source_hash TEXT NOT NULL, request_id TEXT NOT NULL, operation_id TEXT,
+               PRIMARY KEY (space_id, doc_id)
+             );
+             CREATE TABLE IF NOT EXISTS sync_detached (
+               space_id TEXT NOT NULL, doc_id TEXT NOT NULL, path TEXT NOT NULL,
+               synced_hash TEXT, PRIMARY KEY (space_id, doc_id)
+             );
+             CREATE TEMP VIEW sync_jobs AS
+                SELECT p.space_id,p.path,p.doc_id,p.action,p.local_hash,p.synced_hash,p.state,
+                       p.error,p.attempts,p.next_attempt_ms,0 AS detached,
+                       u.request_id IS NOT NULL AND u.operation_id IS NULL AS uncertain,
+                       p.updated_at_ms
+                FROM page_sync p LEFT JOIN sync_upload u USING (space_id,doc_id)
+                UNION ALL
+                SELECT d.space_id,d.path,d.doc_id,'delete',NULL,d.synced_hash,
+                       CASE WHEN u.operation_id IS NULL THEN 'pending' ELSE 'processing' END,
+                       NULL,0,0,1,d.synced_hash IS NULL AND u.operation_id IS NULL,0
+                FROM sync_detached d LEFT JOIN sync_upload u USING (space_id,doc_id);
+             UPDATE page_sync SET state='failed', error='上次传输中断，请重新确认'
+             WHERE state='uploading';",
         )
         .map_err(db_error)?;
         Ok(Self {
@@ -97,13 +131,42 @@ impl SyncStore {
 
     fn find_row(conn: &Connection, space_id: &str, path: &str) -> Result<Option<SyncJob>> {
         conn.query_row(
-            "SELECT space_id, path, doc_id, action, local_hash, synced_hash, state, error, attempts, next_attempt_ms
-             FROM page_sync WHERE space_id = ?1 AND path = ?2",
+            "SELECT * FROM sync_jobs WHERE space_id = ?1 AND path = ?2 AND detached=0",
             params![space_id, path],
             row_to_job,
         )
         .optional()
         .map_err(db_error)
+    }
+
+    /// Free the local path without forgetting the separate remote object.
+    /// Always called in the same transaction as the replacement or move.
+    fn detach_path(tx: &rusqlite::Transaction<'_>, space_id: &str, path: &str) -> Result<()> {
+        tx.execute(
+            "INSERT OR REPLACE INTO sync_detached (space_id,doc_id,path,synced_hash)
+             SELECT space_id,doc_id,path,synced_hash FROM sync_jobs
+             WHERE space_id=?1 AND path=?2 AND detached=0
+               AND (synced_hash IS NOT NULL OR uncertain OR state IN ('uploading','processing'))",
+            params![space_id, path],
+        )
+        .map_err(db_error)?;
+        tx.execute(
+            "DELETE FROM page_sync WHERE space_id=?1 AND path=?2",
+            params![space_id, path],
+        )
+        .map_err(db_error)?;
+        Ok(())
+    }
+
+    pub fn detached_item(&self, space_id: &str, doc_id: &str) -> Result<Option<SyncJob>> {
+        self.lock()?
+            .query_row(
+                "SELECT * FROM sync_jobs WHERE space_id=?1 AND doc_id=?2 AND detached=1",
+                params![space_id, doc_id],
+                row_to_job,
+            )
+            .optional()
+            .map_err(db_error)
     }
 
     /// Queue an upsert for a page. Skips when the file already matches the
@@ -121,25 +184,32 @@ impl SyncStore {
         doc_id: &str,
         local_hash: &str,
     ) -> Result<()> {
-        let conn = self.lock()?;
-        if let Some(row) = Self::find_row(&conn, space_id, path)? {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction().map_err(db_error)?;
+        if let Some(row) = Self::find_row(&tx, space_id, path)? {
             if row.action == "upsert"
-                && row.state == "synced"
-                && row.synced_hash.as_deref() == Some(local_hash)
+                && (row.local_hash.as_deref() == Some(local_hash)
+                    || row.state == "synced" && row.synced_hash.as_deref() == Some(local_hash))
                 && row.doc_id == doc_id
             {
                 return Ok(());
             }
+            if row.doc_id != doc_id {
+                Self::detach_path(&tx, space_id, path)?;
+            }
         }
         let now = now_millis();
-        conn.execute(
-            "INSERT INTO page_sync (space_id, path, doc_id, action, local_hash, state, error, attempts, next_attempt_ms, updated_at_ms)
-             VALUES (?1, ?2, ?3, 'upsert', ?4, 'pending', NULL, 0, 0, ?5)
+        tx.execute(
+            "INSERT INTO page_sync (space_id, path, doc_id, action, local_hash, state, synced_hash, updated_at_ms)
+             VALUES (?1, ?2, ?3, 'upsert', ?4,
+                CASE WHEN EXISTS(SELECT 1 FROM sync_upload WHERE space_id=?1 AND doc_id=?3 AND operation_id IS NOT NULL)
+                     THEN 'processing' ELSE 'pending' END,
+                (SELECT synced_hash FROM sync_detached WHERE space_id=?1 AND doc_id=?3), ?5)
              ON CONFLICT(space_id, path) DO UPDATE SET
                doc_id = excluded.doc_id,
                action = 'upsert',
                local_hash = excluded.local_hash,
-               state = 'pending',
+               state = CASE WHEN state IN ('uploading', 'processing') THEN state ELSE 'pending' END,
                error = NULL,
                attempts = 0,
                next_attempt_ms = 0,
@@ -147,7 +217,12 @@ impl SyncStore {
             params![space_id, path, doc_id, local_hash, now],
         )
         .map_err(db_error)?;
-        Ok(())
+        tx.execute(
+            "DELETE FROM sync_detached WHERE space_id=?1 AND doc_id=?2",
+            params![space_id, doc_id],
+        )
+        .map_err(db_error)?;
+        tx.commit().map_err(db_error)
     }
 
     /// Queue an upsert and immediately mark it as skipped (e.g. >256KB).
@@ -175,7 +250,7 @@ impl SyncStore {
         let conn = self.lock()?;
         conn.execute(
             "UPDATE page_sync SET state = 'failed', error = ?3, next_attempt_ms = 0, updated_at_ms = ?4
-             WHERE space_id = ?1 AND path = ?2",
+             WHERE space_id = ?1 AND path = ?2 AND state NOT IN ('uploading','processing')",
             params![space_id, path, reason, now_millis()],
         )
         .map_err(db_error)?;
@@ -187,15 +262,14 @@ impl SyncStore {
     pub fn rename_path(&self, space_id: &str, old_path: &str, new_path: &str) -> Result<usize> {
         let mut conn = self.lock()?;
         let prefix_old = format!("{old_path}/");
-        let prefix_like = format!("{old_path}/%");
         let rows: Vec<String> = {
             let mut stmt = conn
                 .prepare(
-                    "SELECT path FROM page_sync WHERE space_id = ?1 AND (path = ?2 OR path LIKE ?3)",
+                    "SELECT path FROM page_sync WHERE space_id = ?1 AND (path = ?2 OR substr(path,1,length(?3)) = ?3)",
                 )
                 .map_err(db_error)?;
             let mapped = stmt
-                .query_map(params![space_id, old_path, prefix_like], |row| {
+                .query_map(params![space_id, old_path, prefix_old], |row| {
                     row.get::<_, String>(0)
                 })
                 .map_err(db_error)?;
@@ -221,13 +295,10 @@ impl SyncStore {
             if target == path {
                 continue;
             }
+            Self::detach_path(&tx, space_id, &target)?;
             tx.execute(
-                "DELETE FROM page_sync WHERE space_id = ?1 AND path = ?2",
-                params![space_id, &target],
-            )
-            .map_err(db_error)?;
-            tx.execute(
-                "UPDATE page_sync SET path = ?3, updated_at_ms = ?4
+                "UPDATE page_sync SET path = ?3, updated_at_ms = ?4,
+                    state = CASE WHEN state IN ('uploading','processing') THEN state ELSE 'pending' END
                  WHERE space_id = ?1 AND path = ?2",
                 params![space_id, &path, &target, now],
             )
@@ -244,7 +315,10 @@ impl SyncStore {
         let Some(row) = Self::find_row(&conn, space_id, path)? else {
             return Ok(());
         };
-        if row.synced_hash.is_none() {
+        if row.synced_hash.is_none()
+            && !row.uncertain
+            && !matches!(row.state.as_str(), "uploading" | "processing")
+        {
             conn.execute(
                 "DELETE FROM page_sync WHERE space_id = ?1 AND path = ?2",
                 params![space_id, path],
@@ -252,11 +326,12 @@ impl SyncStore {
             .map_err(db_error)?;
             return Ok(());
         }
-        if row.action == "delete" && row.state == "pending" {
+        if row.action == "delete" {
             return Ok(());
         }
         conn.execute(
-            "UPDATE page_sync SET action = 'delete', local_hash = NULL, state = 'pending',
+            "UPDATE page_sync SET action = 'delete', local_hash = NULL,
+               state = CASE WHEN state IN ('uploading','processing') THEN state ELSE 'pending' END,
                error = NULL, attempts = 0, next_attempt_ms = 0, updated_at_ms = ?3
              WHERE space_id = ?1 AND path = ?2",
             params![space_id, path, now_millis()],
@@ -268,32 +343,9 @@ impl SyncStore {
     /// Queue a delete for every synced page under a folder prefix, then drop
     /// rows that were never synced.
     pub fn enqueue_prefix_delete(&self, space_id: &str, prefix: &str) -> Result<()> {
-        let conn = self.lock()?;
-        let mut stmt = conn
-            .prepare("SELECT space_id, path, doc_id, action, local_hash, synced_hash, state, error, attempts, next_attempt_ms
-                      FROM page_sync WHERE space_id = ?1 AND path LIKE ?2")
-            .map_err(db_error)?;
-        let rows: Vec<SyncJob> = stmt
-            .query_map(params![space_id, format!("{prefix}%")], row_to_job)
-            .map_err(db_error)?
-            .filter_map(|row| row.ok())
-            .collect();
-        drop(stmt);
-        for row in rows {
-            if row.synced_hash.is_none() {
-                conn.execute(
-                    "DELETE FROM page_sync WHERE space_id = ?1 AND path = ?2",
-                    params![space_id, &row.path],
-                )
-                .map_err(db_error)?;
-            } else if !(row.action == "delete" && row.state == "pending") {
-                conn.execute(
-                    "UPDATE page_sync SET action = 'delete', local_hash = NULL, state = 'pending',
-                       error = NULL, attempts = 0, next_attempt_ms = 0, updated_at_ms = ?3
-                     WHERE space_id = ?1 AND path = ?2",
-                    params![space_id, &row.path, now_millis()],
-                )
-                .map_err(db_error)?;
+        for job in self.items(space_id)? {
+            if !job.detached && job.path.starts_with(prefix) {
+                self.enqueue_delete(space_id, &job.path)?;
             }
         }
         Ok(())
@@ -303,8 +355,7 @@ impl SyncStore {
     pub fn unsynced(&self, space_id: &str) -> Result<Vec<SyncJob>> {
         let conn = self.lock()?;
         let mut query = conn.prepare(
-            "SELECT space_id, path, doc_id, action, local_hash, synced_hash, state, error, attempts, next_attempt_ms
-             FROM page_sync WHERE space_id = ?1 AND state IN ('pending','failed') ORDER BY action DESC, path"
+            "SELECT * FROM sync_jobs WHERE space_id = ?1 AND state IN ('pending','failed') ORDER BY action DESC, path"
         ).map_err(db_error)?;
         let rows = query
             .query_map(params![space_id], row_to_job)
@@ -315,9 +366,8 @@ impl SyncStore {
     pub fn next_job(&self, now: i64) -> Result<Option<SyncJob>> {
         let conn = self.lock()?;
         conn.query_row(
-            "SELECT space_id, path, doc_id, action, local_hash, synced_hash, state, error, attempts, next_attempt_ms
-             FROM page_sync
-             WHERE state = 'pending' AND next_attempt_ms <= ?1
+            "SELECT * FROM sync_jobs
+             WHERE detached=0 AND state = 'pending' AND next_attempt_ms <= ?1
              ORDER BY updated_at_ms ASC LIMIT 1",
             params![now],
             row_to_job,
@@ -401,8 +451,10 @@ impl SyncStore {
                    SUM(CASE WHEN state = 'pending' THEN 1 ELSE 0 END),
                    SUM(CASE WHEN state = 'failed' THEN 1 ELSE 0 END),
                    SUM(CASE WHEN state = 'synced' THEN 1 ELSE 0 END),
-                   MAX(error)
-                 FROM page_sync GROUP BY space_id ORDER BY space_id",
+                   MAX(error),
+                   SUM(CASE WHEN state = 'uploading' THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN state = 'processing' THEN 1 ELSE 0 END)
+                 FROM sync_jobs GROUP BY space_id ORDER BY space_id",
             )
             .map_err(db_error)?;
         let rows = stmt
@@ -413,6 +465,8 @@ impl SyncStore {
                     failed: row.get(2)?,
                     synced: row.get(3)?,
                     last_error: row.get(4)?,
+                    uploading: row.get(5)?,
+                    processing: row.get(6)?,
                 })
             })
             .map_err(db_error)?;
@@ -420,30 +474,30 @@ impl SyncStore {
     }
 
     pub fn remove_space(&self, space_id: &str) -> Result<()> {
-        let conn = self.lock()?;
-        conn.execute(
-            "DELETE FROM page_sync WHERE space_id = ?1",
-            params![space_id],
-        )
-        .map_err(db_error)?;
-        Ok(())
+        let mut conn = self.lock()?;
+        let tx = conn.transaction().map_err(db_error)?;
+        tx.execute("DELETE FROM page_sync WHERE space_id = ?1", [space_id])
+            .map_err(db_error)?;
+        tx.execute("DELETE FROM sync_upload WHERE space_id = ?1", [space_id])
+            .map_err(db_error)?;
+        tx.execute("DELETE FROM sync_detached WHERE space_id = ?1", [space_id])
+            .map_err(db_error)?;
+        tx.execute("DELETE FROM sync_owner WHERE space_id = ?1", [space_id])
+            .map_err(db_error)?;
+        tx.commit().map_err(db_error)
     }
 
     /// Scan the space on disk and queue whatever differs from the sync state:
     /// changed/new pages as upserts, blank pages and vanished pages as deletes.
     pub fn reconcile(&self, space_id: &str, root: &Path) -> Result<usize> {
-        let tree = vault::list_tree(root)?;
-        let mut pages = Vec::new();
-        collect_pages(&tree, &mut pages);
-        let mut seen = std::collections::HashSet::new();
+        // Read pages.json once per scan. A write failure must not silently
+        // replace a moved document's stable ID with the current path hash.
+        let pages = crate::pages::page_document_ids(root, space_id)?;
         let mut queued = 0usize;
-        for path in &pages {
-            seen.insert(path.clone());
+        for (path, doc_id) in &pages {
             let Ok(page) = vault::read_page(root, path) else {
                 continue;
             };
-            let doc_id = crate::pages::document_id_for_path(root, space_id, path)
-                .unwrap_or_else(|_| page_document_id(space_id, path));
             if page.content.trim().is_empty() {
                 self.enqueue_delete(space_id, path)?;
                 queued += 1;
@@ -451,7 +505,7 @@ impl SyncStore {
                 self.enqueue_skipped_with_doc_id(
                     space_id,
                     path,
-                    &doc_id,
+                    doc_id,
                     &page.hash,
                     "页面超过 256KB，未同步到记忆",
                 )?;
@@ -461,13 +515,10 @@ impl SyncStore {
                 let already_queued = before.as_ref().is_some_and(|row| {
                     row.action == "upsert"
                         && row.local_hash.as_deref() == Some(page.hash.as_str())
-                        && row.doc_id == doc_id
-                        && (row.state == "synced"
-                            || row.state == "pending"
-                            || row.state == "failed")
+                        && &row.doc_id == doc_id
                 });
                 if !already_queued {
-                    self.enqueue_page_with_doc_id(space_id, path, &doc_id, &page.hash)?;
+                    self.enqueue_page_with_doc_id(space_id, path, doc_id, &page.hash)?;
                     queued += 1;
                 }
             }
@@ -484,7 +535,7 @@ impl SyncStore {
         };
         drop(conn);
         for path in stored {
-            if !seen.contains(&path) {
+            if !pages.contains_key(&path) {
                 self.enqueue_delete(space_id, &path)?;
                 queued += 1;
             }
@@ -505,18 +556,9 @@ fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<SyncJob> {
         error: row.get(7)?,
         attempts: row.get(8)?,
         next_attempt_ms: row.get(9)?,
+        detached: row.get(10)?,
+        uncertain: row.get(11)?,
     })
-}
-
-fn collect_pages(nodes: &[vault::TreeNode], out: &mut Vec<String>) {
-    for node in nodes {
-        if node.kind == "page" {
-            out.push(node.path.clone());
-        }
-        if !node.children.is_empty() {
-            collect_pages(&node.children, out);
-        }
-    }
 }
 
 #[cfg(test)]

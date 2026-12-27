@@ -440,6 +440,11 @@ export interface AskSource {
   index: number;
   bankId: string;
   bankName: string;
+  kind?: "memory" | "library";
+  filename?: string;
+  page?: number | null;
+  passageIndex?: number | null;
+  accountKey?: string;
   title?: string;
   text: string;
   type: string | null;
@@ -464,15 +469,23 @@ export interface AskStreamPayload {
 }
 
 export interface SyncItem {
+  documentId?: string;
+  detached?: boolean;
+  uncertain?: boolean;
   path: string;
   action: "upsert" | "delete";
   revision: string;
   failed: boolean;
+  state: "pending" | "uploading" | "processing" | "synced" | "failed";
+  remote: boolean;
+  error: string | null;
 }
 
 export interface SyncSpaceStatus {
   spaceId: string;
   pending: number;
+  uploading: number;
+  processing: number;
   failed: number;
   synced: number;
   lastError: string | null;

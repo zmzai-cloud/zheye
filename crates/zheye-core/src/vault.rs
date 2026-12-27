@@ -549,6 +549,19 @@ pub fn create_page(
     parent_rel: Option<&str>,
     title: Option<&str>,
 ) -> Result<PageContent> {
+    create_page_with_content(root, parent_rel, title, None)
+}
+
+/// Publish the complete page in one step. Another process may create a file
+/// between choosing its name and publishing it, so never replace a target.
+pub fn create_page_with_content(
+    root: &Path,
+    parent_rel: Option<&str>,
+    title: Option<&str>,
+    initial_content: Option<String>,
+) -> Result<PageContent> {
+    use std::io::Write;
+
     let root = canonical_root(root)?;
     let parent_norm = parent_rel
         .filter(|path| !path.is_empty())
@@ -562,10 +575,23 @@ pub fn create_page(
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| "未命名".to_string());
     let base = sanitize_file_name(&title_text);
-    let file_name = unique_page_file_name(&parent, &base);
-    let content = format!("# {title_text}\n\n");
-    let abs = parent.join(&file_name);
-    atomic_write(&abs, content.as_bytes())?;
+    let content = initial_content.unwrap_or_else(|| format!("# {title_text}\n\n"));
+    let mut temp = tempfile::NamedTempFile::new_in(&parent)?;
+    temp.write_all(content.as_bytes())?;
+    temp.as_file().sync_all()?;
+    let mut file_name = format!("{base}.md");
+    let mut suffix = 2;
+    loop {
+        match temp.persist_noclobber(parent.join(&file_name)) {
+            Ok(_) => break,
+            Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                temp = err.file;
+                file_name = format!("{base} {suffix}.md");
+                suffix += 1;
+            }
+            Err(err) => return Err(err.error.into()),
+        }
+    }
 
     let rel = if parent_norm.is_empty() {
         file_name
@@ -952,6 +978,31 @@ mod tests {
         let root = dir.path().join("Space");
         fs::create_dir_all(&root).unwrap();
         (dir, root)
+    }
+
+    #[test]
+    fn simultaneous_reports_are_complete_and_never_replace_an_existing_page() {
+        let (_dir, root) = setup();
+        fs::write(root.join("进度.md"), "# 原文").unwrap();
+        std::thread::scope(|threads| {
+            let root = &root;
+            let workers: Vec<_> = (0..4)
+                .map(|i| {
+                    threads.spawn(move || {
+                        let content = format!("# 进度\n\n记录 {i} [1]");
+                        create_page_with_content(root, None, Some("进度"), Some(content)).unwrap()
+                    })
+                })
+                .collect();
+            for worker in workers {
+                let page = worker.join().unwrap();
+                let actual = read_page(root, &page.path).unwrap();
+                assert_eq!(actual.content, page.content);
+                assert_eq!(actual.hash, page.hash);
+            }
+        });
+        assert_eq!(read_page(&root, "进度.md").unwrap().content, "# 原文");
+        assert_eq!(list_tree(&root).unwrap().len(), 5);
     }
 
     #[test]

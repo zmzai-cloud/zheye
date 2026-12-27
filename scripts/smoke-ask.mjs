@@ -65,7 +65,9 @@ try {
   }, [first, second, statement]);
 
   await page.keyboard.press("ControlOrMeta+J");
-  await input.waitFor();
+  await page.locator("[data-ask-memory]").waitFor();
+  // A Memory login alone must never route a page prompt to a bank.
+  assert.equal(await input.count(), 0);
   assert.equal(await page.locator("[data-ask-compare]").count(), 0);
   await click(".ai-panel .ai-channel");
   await click('[data-ai-kind="ollama"]');

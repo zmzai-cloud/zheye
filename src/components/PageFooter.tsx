@@ -8,6 +8,7 @@ import { displayName, pageWikiLink } from "../lib/markdown";
 import type { PageLinks, TreeNode } from "../lib/types";
 import { useAppStore } from "../store/app";
 import "./PageFooter.css";
+import { MemoryEntry } from "./MemorySource";
 
 type Snapshot = { spaceId: string; path: string; hash: string | null; version: number; tree: TreeNode[]; links: PageLinks };
 
@@ -68,10 +69,10 @@ export function PageFooter() {
     };
   }, [activeSpaceId, pagePath, pageHash, pageVersion, pageDirty, tree]);
 
-  if (!snapshot || snapshot.spaceId !== activeSpaceId || snapshot.path !== pagePath) return null;
+  if (!snapshot || snapshot.spaceId !== activeSpaceId || snapshot.path !== pagePath) return <MemoryEntry standalone />;
   const { links } = snapshot;
   const related = links.related ?? [];
-  if (!links.backlinks.length && !links.tags.length && !related.length) return null;
+  if (!links.backlinks.length && !links.tags.length && !related.length) return <MemoryEntry standalone />;
   const pending = pageDirty || snapshot.hash !== pageHash || snapshot.version !== pageVersion || snapshot.tree !== tree;
 
   const openBacklink = async (path: string, snippet: string) => {
@@ -97,6 +98,7 @@ export function PageFooter() {
 
   return (
     <footer className="page-footer">
+      <MemoryEntry />
       {links.tags.length > 0 && (
         <div className="page-footer-section">
           <div className="page-footer-title">

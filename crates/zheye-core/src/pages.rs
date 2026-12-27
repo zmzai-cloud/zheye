@@ -85,6 +85,17 @@ fn legacy_page_id(space_id: &str, normalized_path: &str) -> String {
     hex[..32].to_string()
 }
 
+// A moved page may still own the ID derived from a newly reused path.
+fn available_id(space_id: &str, path: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut candidate = legacy_page_id(space_id, path);
+    let mut salt = 1u32;
+    while taken(&candidate) {
+        candidate = legacy_page_id(&format!("{space_id}#{salt}"), path);
+        salt += 1;
+    }
+    candidate
+}
+
 /// Return the stable page id for a path, creating (and persisting) a mapping
 /// when the page has never been seen before.
 pub fn ensure_page_id(root: &Path, space_id: &str, path: &str) -> Result<String> {
@@ -96,22 +107,9 @@ pub fn ensure_page_id(root: &Path, space_id: &str, path: &str) -> Result<String>
             return Ok(existing.clone());
         }
     }
-    let mut candidate = legacy_page_id(space_id, &normalized);
-    if index
-        .pages
-        .iter()
-        .any(|(path, id)| path != &normalized && id == &candidate)
-    {
-        let mut salt = 1u32;
-        loop {
-            let next = legacy_page_id(&format!("{space_id}#{salt}"), &normalized);
-            if !index.pages.values().any(|id| id == &next) {
-                candidate = next;
-                break;
-            }
-            salt += 1;
-        }
-    }
+    let candidate = available_id(space_id, &normalized, |candidate| {
+        index.pages.values().any(|id| id == candidate)
+    });
     index.pages.insert(normalized.clone(), candidate.clone());
     save_index(root, &index)?;
     Ok(candidate)
@@ -135,23 +133,23 @@ pub fn page_document_ids(root: &Path, space_id: &str) -> Result<BTreeMap<String,
     let _guard = PAGES_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     let mut index = load_index(root)?;
     let present: HashSet<&str> = paths.iter().map(String::as_str).collect();
-    let stale: Vec<String> = index
+    let before = index.pages.len();
+    index
         .pages
-        .keys()
-        .filter(|path| !present.contains(path.as_str()))
-        .cloned()
-        .collect();
-    for path in stale {
-        index.pages.remove(&path);
-    }
+        .retain(|path, _| present.contains(path.as_str()));
+    let mut changed = before != index.pages.len();
+    let mut assigned: HashSet<String> = index.pages.values().cloned().collect();
     for path in &paths {
-        let needs_id = !index.pages.get(path).is_some_and(|id| is_valid_page_id(id));
-        if needs_id {
-            let id = legacy_page_id(space_id, path);
+        if !index.pages.get(path).is_some_and(|id| is_valid_page_id(id)) {
+            let id = available_id(space_id, path, |candidate| assigned.contains(candidate));
+            assigned.insert(id.clone());
             index.pages.insert(path.clone(), id);
+            changed = true;
         }
     }
-    save_index(root, &index)?;
+    if changed {
+        save_index(root, &index)?;
+    }
     Ok(paths
         .into_iter()
         .filter_map(|path| {
@@ -296,6 +294,22 @@ mod tests {
         let ids = load_page_ids(&root).unwrap();
         assert!(!ids.contains_key("Gone.md"));
         assert!(map["A.md"].starts_with("tome-"));
+    }
+
+    #[test]
+    fn reusing_a_moved_path_does_not_overwrite_the_original_document() {
+        let (_dir, root) = setup();
+        let old = document_id_for_path(&root, "s", "A.md").unwrap();
+        fs::rename(root.join("A.md"), root.join("Moved.md")).unwrap();
+        rename_paths(&root, "A.md", "Moved.md", false).unwrap();
+        fs::write(root.join("A.md"), "unrelated").unwrap();
+        let ids = page_document_ids(&root, "s").unwrap();
+        assert_eq!(ids["Moved.md"], old);
+        assert_ne!(ids["A.md"], old);
+        assert_eq!(
+            document_id_for_path(&root, "s", "A.md").unwrap(),
+            ids["A.md"]
+        );
     }
 
     #[test]

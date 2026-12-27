@@ -17,7 +17,6 @@ interface Props {
   busy: boolean;
   otherStreaming: boolean;
   empty: boolean;
-  direct: boolean;
 }
 
 const COMPARE_QUESTION = "请比较这些页面的共同点、差异和相互矛盾之处，并标明依据。";
@@ -31,12 +30,11 @@ function PageLabel({ label }: { label: string }) {
   return <span className="ask-page-label"><span>{chars.join("")}</span>{suffix}</span>;
 }
 
-export function AskComposer({ scope, onScopeChange, onSend, ready, busy, otherStreaming, empty, direct }: Props) {
+export function AskComposer({ scope, onScopeChange, onSend, ready, busy, otherStreaming, empty }: Props) {
   const tree = useAppStore((s) => s.tree);
   const page = useAppStore((s) => s.page?.path);
   const selection = useAppStore((s) => s.selectedPaths);
   const stop = useAppStore((s) => s.stopAi);
-  const settings = useAppStore((s) => s.setSettingsOpen);
   const input = useAppStore((s) => currentChatDraft(s)?.text ?? "");
   const setInput = useAppStore((s) => s.setChatInput);
   const [picker, setPicker] = useState<Picker | null>(null);
@@ -50,7 +48,7 @@ export function AskComposer({ scope, onScopeChange, onSend, ready, busy, otherSt
   const paths = scope.kind === "current" ? current : scope.paths;
   const resolved = { ...scope, paths };
   const missing = paths.some((path) => !index.pages.has(path));
-  const issue = missing ? "有页面已移动或删除，请移除后重选" : scopeError(resolved, direct);
+  const issue = missing ? "有页面已移动或删除，请移除后重选" : scopeError(resolved, true);
   const sidebar = selection.filter((path) => index.pages.has(path) && !paths.includes(path));
   const capacity = MAX_ASK_PAGES - paths.length;
   const mention = picker?.kind === "mention";
@@ -62,8 +60,8 @@ export function AskComposer({ scope, onScopeChange, onSend, ready, busy, otherSt
 
   useEffect(() => {
     if (ready && !textarea.current?.closest(".ai-panel")?.querySelector("[data-chat-popover]")) textarea.current?.focus();
-    if (!ready || !direct) setPicker(null);
-  }, [ready, direct]);
+    if (!ready) setPicker(null);
+  }, [ready]);
 
   useLayoutEffect(() => {
     const menu = popup.current;
@@ -118,7 +116,7 @@ export function AskComposer({ scope, onScopeChange, onSend, ready, busy, otherSt
   }
 
   function updateMention(field: HTMLTextAreaElement) {
-    const found = direct && field.selectionStart === field.selectionEnd
+    const found = field.selectionStart === field.selectionEnd
       ? askMentionAt(field.value, field.selectionStart) : null;
     updatePicker(found ? { kind: "mention", ...found } : null);
   }
@@ -167,62 +165,49 @@ export function AskComposer({ scope, onScopeChange, onSend, ready, busy, otherSt
         }
       }}>
       {otherStreaming && <div className="ai-other-stream">另一个空间正在生成回答…</div>}
-      {direct ? (
-        <>
-          <div className="ask-controls">
-            <div className="segmented" role="group" aria-label="提问范围">
-              <button type="button" data-ask-scope="space" aria-pressed={scope.kind === "space"}
-                onClick={() => { onScopeChange(SPACE_SCOPE); closePicker(); }}>整个空间</button>
-              <button type="button" data-ask-scope="current" aria-pressed={scope.kind === "current"}
-                title={current[0] || "请先打开一篇 Markdown 页面"} disabled={!current.length}
-                onClick={() => { onScopeChange({ kind: "current", paths: current, compare: false }); closePicker(); }}>
-                当前页
-              </button>
-              <button type="button" data-ask-scope="selected" aria-pressed={scope.kind === "selected"}
-                aria-expanded={picker?.kind === "search"} aria-haspopup="listbox" disabled={empty}
-                onClick={() => {
-                  if (picker?.kind === "search") return closePicker();
-                  setPages(paths);
-                  updatePicker({ kind: "search", query: "" });
-                }}>
-                指定页{scope.kind === "selected" && !!paths.length && ` ${paths.length}`} <ChevronDown size={12} aria-hidden />
-              </button>
-            </div>
-            <button type="button" data-ask-compare aria-pressed={scope.compare} disabled={empty}
-              title={`对比 2 至 ${MAX_ASK_PAGES} 页 · ${COMPARE_QUESTION}`}
-              onClick={() => {
-                setPages(paths, !scope.compare);
-                if (!scope.compare && paths.length < 2) updatePicker({ kind: "search", query: "" });
-                else closePicker();
-              }}>
-              <GitCompareArrows size={14} aria-hidden />对比
+      <div className="ask-controls">
+        <div className="segmented" role="group" aria-label="提问范围">
+          <button type="button" data-ask-scope="space" aria-pressed={scope.kind === "space"}
+            onClick={() => { onScopeChange(SPACE_SCOPE); closePicker(); }}>整个空间</button>
+          <button type="button" data-ask-scope="current" aria-pressed={scope.kind === "current"}
+            title={current[0] || "请先打开一篇 Markdown 页面"} disabled={!current.length}
+            onClick={() => { onScopeChange({ kind: "current", paths: current, compare: false }); closePicker(); }}>
+            当前页
+          </button>
+          <button type="button" data-ask-scope="selected" aria-pressed={scope.kind === "selected"}
+            aria-expanded={picker?.kind === "search"} aria-haspopup="listbox" disabled={empty}
+            onClick={() => {
+              if (picker?.kind === "search") return closePicker();
+              setPages(paths);
+              updatePicker({ kind: "search", query: "" });
+            }}>
+            指定页{scope.kind === "selected" && !!paths.length && ` ${paths.length}`} <ChevronDown size={12} aria-hidden />
+          </button>
+        </div>
+        <button type="button" data-ask-compare aria-pressed={scope.compare} disabled={empty}
+          title={`对比 2 至 ${MAX_ASK_PAGES} 页 · ${COMPARE_QUESTION}`}
+          onClick={() => {
+            setPages(paths, !scope.compare);
+            if (!scope.compare && paths.length < 2) updatePicker({ kind: "search", query: "" });
+            else closePicker();
+          }}>
+          <GitCompareArrows size={14} aria-hidden />对比
+        </button>
+      </div>
+      {!!paths.length && (
+        <div className="ask-pages" aria-label="提问页面">
+          {paths.map((path) => (
+            <button type="button" key={path} data-ask-remove={path}
+              title={path} aria-label={`移除 ${path}`} className={index.pages.has(path) ? "" : "is-missing"}
+              onClick={() => { setPages(paths.filter((item) => item !== path)); closePicker(); }}>
+              <FileText size={12} aria-hidden /><PageLabel label={index.label(path)} /><X size={12} aria-hidden />
             </button>
-          </div>
-          {!!paths.length && (
-            <div className="ask-pages" aria-label="提问页面">
-              {paths.map((path) => (
-                <button type="button" key={path} data-ask-remove={path}
-                  title={path} aria-label={`移除 ${path}`} className={index.pages.has(path) ? "" : "is-missing"}
-                  onClick={() => { setPages(paths.filter((item) => item !== path)); closePicker(); }}>
-                  <FileText size={12} aria-hidden /><PageLabel label={index.label(path)} /><X size={12} aria-hidden />
-                </button>
-              ))}
-            </div>
-          )}
-          {issue && !empty && <div className="ask-hint" role="status">{issue}</div>}
-        </>
-      ) : (
-        <div className="ask-hint ask-memory">
-          <span>Memory 仅检索已同步的空间内容</span>
-          {issue ? (
-            <button type="button" onClick={() => onScopeChange(SPACE_SCOPE)}>改用整个空间</button>
-          ) : (
-            <button type="button" onClick={() => settings(true, "ai")}>切换模型选页</button>
-          )}
+          ))}
         </div>
       )}
+      {issue && !empty && <div className="ask-hint" role="status">{issue}</div>}
 
-      {picker && direct && (
+      {picker && (
         <div ref={popup} className="ask-picker">
           <div className="ask-picker-head">
             {mention ? <span>选择页面</span> : (
@@ -271,9 +256,9 @@ export function AskComposer({ scope, onScopeChange, onSend, ready, busy, otherSt
 
       <div className="ai-composer">
         <textarea ref={textarea} value={input} rows={1} aria-label="输入问题"
-          placeholder={empty ? "请先创建 Markdown 页面" : !direct && issue ? "切换模型后可继续选页" : scope.compare ? "直接发送对比，或补充要求…" :
-            direct ? "输入问题，@ 选择页面…" : "问这个空间里的任何事…"}
-          disabled={!ready || (!direct && !!issue)} {...(mention ? listProps : {})}
+          placeholder={empty ? "请先创建 Markdown 页面" : scope.compare ? "直接发送对比，或补充要求…" :
+            "输入问题，@ 选择页面…"}
+          disabled={!ready} {...(mention ? listProps : {})}
           onFocus={() => { if (!mention) updatePicker(null); }}
           onClick={() => { if (mention) updatePicker(null); }}
           onChange={(event) => {
@@ -293,7 +278,7 @@ export function AskComposer({ scope, onScopeChange, onSend, ready, busy, otherSt
           </button>
         )}
       </div>
-      <div className="ai-disclaimer">Enter 发送 · ⇧ Enter 换行 · 请核对原文</div>
+      <div className="ai-disclaimer">所选模型会收到{scope.kind === "space" ? "相关片段" : "所选页面内容"}和同范围近期对话</div>
     </div>
   );
 }

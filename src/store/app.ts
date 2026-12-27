@@ -72,6 +72,13 @@ export interface OpenedPage {
   savedAt: number | null;
 }
 
+interface OpenPageOptions {
+  skipHistory?: boolean;
+  selectNewTitle?: boolean;
+  /** Optional for asynchronous actions that must not interrupt new edits. */
+  ifCurrent?: () => boolean;
+}
+
 export interface OutlineItem {
   level: number;
   text: string;
@@ -175,7 +182,9 @@ function aiError(message: string) {
 export function canUseAi({ localAi, auth }: { localAi: LocalAiStatus | null; auth: AuthStatus | null }) {
   if (!localAi) return false;
   if (localAi.kind === "account") return localAi.available && Boolean(auth?.modelSession);
-  return localAi.available || (localAi.kind === "auto" && Boolean(auth?.loggedIn));
+  // A Memory login grants access to cloud retrieval only. Local page queries,
+  // writing and organization require an explicitly available generator.
+  return localAi.available;
 }
 
 function restoreTurn(turn: AiTurn): AiTurn {
@@ -417,7 +426,7 @@ interface AppStore {
   replayGuide: () => Promise<void>;
   switchSpace: (spaceId: string) => Promise<void>;
   refreshTree: () => Promise<void>;
-  openPage: (path: string, opts?: { skipHistory?: boolean; selectNewTitle?: boolean }) => Promise<void>;
+  openPage: (path: string, opts?: OpenPageOptions) => Promise<void>;
   newPage: (parentRel?: string | null) => Promise<void>;
   newFolder: (parentRel?: string | null) => void;
   importFiles: () => Promise<void>;
@@ -705,7 +714,7 @@ function rememberRecent(path: string, title: string) {
 
 async function loadPageIntoActivePane(
   path: string,
-  opts?: { skipHistory?: boolean; selectNewTitle?: boolean },
+  opts?: OpenPageOptions,
 ): Promise<boolean> {
   const state = useAppStore.getState();
   const spaceId = state.activeSpaceId;
@@ -713,7 +722,7 @@ async function loadPageIntoActivePane(
   try {
     const page = await ipc.vaultRead(spaceId, path);
     const current = useAppStore.getState();
-    if (current.activeSpaceId !== spaceId) return false;
+    if (current.activeSpaceId !== spaceId || opts?.ifCurrent?.() === false) return false;
     let back = current.backStack;
     let forward = current.forwardStack;
     if (!opts?.skipHistory && current.page && current.page.path !== page.path) {
@@ -1260,6 +1269,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (state.page?.path === path) return;
     if (state.pageError) set({ pageError: null });
     await get().flushSave();
+    if (opts?.ifCurrent?.() === false) return;
     const before = get();
     const otherPane = before.panes.find(
       (pane) => pane.id !== before.activePaneId && pane.path === path,
@@ -1882,13 +1892,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
   refreshAuth: async () => {
     try {
       const auth = await ipc.authStatus();
-      set({ auth });
+      bankInFlight.clear();
+      set({ auth, bankIds: {}, bankErrors: {}, syncSpaces: {}, syncUnauthorized: false });
       if (auth.loggedIn) {
         const active = get().activeSpaceId;
         if (active) void get().readSpaceBank(active);
       }
     } catch {
-      set({ auth: { loggedIn: false, prefix: null, memoryBase: "" } });
+      bankInFlight.clear();
+      set({ auth: { loggedIn: false, prefix: null, memoryBase: "" }, bankIds: {}, bankErrors: {}, syncSpaces: {} });
     }
   },
 
@@ -1914,7 +1926,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
     set({ authBusy: true });
     try {
       const auth = await ipc.authLogin();
-      set({ auth, authBusy: false });
+      bankInFlight.clear();
+      set({ auth, authBusy: false, bankIds: {}, bankErrors: {}, syncSpaces: {}, syncUnauthorized: false });
       await get().refreshLocalAi();
       get().toast("已登录 ZMZAI 账号", "success");
       void get().readSpaceBank();
@@ -1929,7 +1942,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (get().aiRequest) get().stopAi();
     try {
       const auth = await ipc.authLogout();
-      set({ auth, bankIds: {}, bankErrors: {} });
+      bankInFlight.clear();
+      set({ auth, bankIds: {}, bankErrors: {}, syncSpaces: {}, syncUnauthorized: false });
       await get().refreshLocalAi();
       get().toast("已退出 ZMZAI 账号", "info");
     } catch (error) {
@@ -1940,7 +1954,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   readSpaceBank: async (spaceId) => {
     const target = spaceId ?? get().activeSpaceId;
-    if (!target || !get().auth?.loggedIn) return null;
+    const auth = get().auth;
+    if (!target || !auth?.loggedIn) return null;
     const cached = get().bankIds[target];
     if (cached) return cached;
     const inflight = bankInFlight.get(target);
@@ -1948,7 +1963,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const promise = (async () => {
       try {
         const bankId = await ipc.spaceBankId(target);
-        if (!bankId || !get().auth?.loggedIn) return null;
+        if (!bankId || get().auth !== auth) return null;
         set((state) => ({
           bankIds: { ...state.bankIds, [target]: bankId },
           bankErrors: { ...state.bankErrors, [target]: "" },
@@ -1956,6 +1971,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         return bankId;
       } catch (error) {
         const payload = await isIpcError(error);
+        if (get().auth !== auth) return null;
         const message = aiError(payload?.message ?? "无法连接记忆库");
         set((state) => ({
           bankErrors: { ...state.bankErrors, [target]: message },
@@ -1963,7 +1979,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         if (payload?.code === "UNAUTHENTICATED") void get().refreshAuth();
         return null;
       } finally {
-        bankInFlight.delete(target);
+        if (get().auth === auth) bankInFlight.delete(target);
       }
     })();
     bankInFlight.set(target, promise);
@@ -1978,9 +1994,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (!spaceId) return;
     get().initAiForSpace(spaceId);
     void get().refreshLocalAi();
-    if (!get().localAi?.available && canUseAi(get())) {
-      void get().readSpaceBank(spaceId);
-    }
   },
 
   initAiForSpace: (spaceId) => {
@@ -2022,7 +2035,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (!trimmed || !spaceId) return;
     get().initAiForSpace(spaceId);
     const state = get();
-    const localReady = Boolean(state.localAi?.available);
     if (!canUseAi(state)) {
       state.setSettingsOpen(true, "ai");
       return;
@@ -2031,23 +2043,23 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const scope = requested ?? (state.askScope.kind === "current"
       ? { ...state.askScope, paths: state.page ? [state.page.path] : [] }
       : state.askScope);
-    const problem = scopeError(scope, localReady);
+    const problem = scopeError(scope, true);
     if (problem) {
       state.toast(problem, "info");
       return;
     }
     const existing = state.aiTurns[spaceId] ?? [];
     const historyScope = state.localAi?.historyScope;
-    const history: AskHistoryTurn[] = existing
+    const recent = existing
       .flatMap((turn, i) => {
         const question = existing[i - 1];
-        if (turn.role !== "assistant" || question?.role !== "user" || turn.historyScope !== historyScope ||
-            !sameAskScope(turn.scope, scope) ||
+        if (turn.role !== "assistant" || turn.channel === "memory" || question?.role !== "user" ||
+            turn.historyScope !== historyScope ||
+            !sameAskScope(turn.scope, scope) || !sameAskScope(question.scope, scope) ||
             !turn.content.trim() || turn.error || turn.stopped || turn.streaming) return [];
         return [question, turn];
       })
-      .slice(-6)
-      .map(({ role, content }) => ({ role, content: content.trim().slice(0, 4000) }));
+      .slice(-6);
     const userTurn: AiTurn = {
       id: makeId(),
       role: "user",
@@ -2059,7 +2071,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       id: makeId(),
       role: "assistant",
       content: "",
-      channel: localReady ? "local" : "memory",
+      channel: "local",
       historyScope,
       scope,
       streaming: true,
@@ -2091,22 +2103,32 @@ export const useAppStore = create<AppStore>((set, get) => ({
     };
     try {
       await get().flushSave();
+      // After a rename another note can reuse exactly the same path. Treat
+      // uncertain identity as a new context rather than replaying old text.
+      const identities = new Map<string, Promise<string | null>>();
+      const checks: Promise<boolean>[] = [];
+      if (scope.kind !== "space") {
+        for (const turn of recent) {
+          if (turn.role !== "assistant") continue;
+          // Legacy or incomplete histories cannot establish page identity.
+          for (const path of scope.paths) {
+            const id = turn.sources?.find(s => s.bankId === "local" && s.path === path)?.pageId;
+            if (!id || turn.sources?.length !== scope.paths.length) {
+              checks.push(Promise.resolve(false));
+              break;
+            }
+            const resolved = identities.get(id) ?? ipc.aiOrganizeSourcePath(spaceId, id).catch(() => null);
+            identities.set(id, resolved);
+            checks.push(resolved.then(current => current === path));
+          }
+        }
+      }
+      const history: AskHistoryTurn[] = (await Promise.all(checks)).every(Boolean)
+        ? recent.map(({ role, content }) => ({ role, content: content.trim().slice(0, 4000) })) : [];
       if (get().aiRequest?.requestId !== requestId) return;
       if (get().activeSpaceId !== spaceId || get().page?.dirty) {
         fail("空间已切换或页面尚未保存，请确认后重试");
         return;
-      }
-      if (!localReady) {
-        const bankId = await ipc.spaceBankId(spaceId);
-        if (!bankId) {
-          fail("请在同步管理中手动同步当前空间，再使用远程问答");
-          return;
-        }
-        set((current) => ({
-          bankIds: { ...current.bankIds, [spaceId]: bankId },
-          bankErrors: { ...current.bankErrors, [spaceId]: "" },
-        }));
-        if (get().aiRequest?.requestId !== requestId) return;
       }
       await ipc.askStart(requestId, spaceId, trimmed, history, historyScope ?? "", scope);
     } catch (error) {
@@ -2193,6 +2215,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const original = turns[index];
     const scope = original.scope ?? SPACE_SCOPE;
     const problem = scopeError(scope, Boolean(get().localAi?.available));
+    if (original.channel === "memory") {
+      get().toast("请在「记忆与资料」重新选择范围后提问", "info");
+      return;
+    }
     if (problem || !canUseAi(get()) || original.historyScope !== get().localAi?.historyScope) {
       get().toast(problem ?? "使用的模型已变更，请确认资料后重新提问", "info");
       return;

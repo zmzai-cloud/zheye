@@ -3,6 +3,7 @@ import { Command, CornerDownLeft, FileText, Search, SquareStack } from "lucide-r
 
 import { ipc, pickFolder } from "../lib/ipc";
 import { getEditorSelection } from "../lib/editorBridge";
+import { openMemoryBrowser } from "./MemorySource";
 import { displayName } from "../lib/markdown";
 import { useT } from "../lib/i18n";
 import { isImeComposing } from "../lib/keyboard";
@@ -594,6 +595,12 @@ export function CommandPalette() {
           )}
         </div>
         <div className="palette-footer">
+          {activeSpaceId && (
+            <button type="button" className="memory-launch" onClick={() => {
+              setOpen(false);
+              openMemoryBrowser({ query: query.trim() });
+            }}>搜索记忆与资料</button>
+          )}
           <span>
             <kbd>↑</kbd>
             <kbd>↓</kbd> 选择

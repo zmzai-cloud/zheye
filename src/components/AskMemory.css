@@ -1,0 +1,90 @@
+.ask-channel-row, .ask-memory-link, .ask-bank-line, .ask-bank-list button, .ask-report-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ask-channel-row, .ask-cloud-range {
+  grid-column: 1 / -1;
+}
+.ask-memory-link {
+  flex: none;
+  color: var(--accent-ink);
+  border-radius: 6px;
+  padding: 4px 6px;
+  font-size: 11.5px;
+}
+.ask-memory-link:hover, .ask-bank-list button:hover { background: var(--accent-soft); }
+.ask-cloud-range {
+  min-width: 0;
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--ink-soft);
+}
+.ask-cloud-range .ask-controls { margin-bottom: 6px; }
+.ask-bank-summary, .ask-bank-list button span, .ask-cloud-source > * {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  display: block;
+}
+.ask-bank-line { justify-content: space-between; }
+.ask-bank-line button.ghost-btn {
+  flex: none;
+  padding: 1px 5px;
+  color: var(--accent-ink);
+  font-size: 11.5px;
+}
+.ask-bank-list {
+  margin-top: 4px;
+  overflow-y: auto;
+  max-height: min(18vh, 136px);
+  overscroll-behavior: contain;
+}
+.ask-bank-list button {
+  width: 100%;
+  padding: 6px;
+  border-radius: 5px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.ask-bank-list button[aria-pressed="true"] {
+  font-weight: 550;
+  color: var(--accent-ink);
+  background: var(--zm-tint);
+}
+.ask-bank-list small {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--zm-muted);
+}
+.ask-bank-list small, .ask-bank-list svg { flex: none; }
+.ask-cloud .ai-empty { padding: 12px 6px; }
+.ask-cloud .ai-scroll { overflow-anchor: none; }
+.ask-cloud .ai-source-list {
+  max-height: min(32vh, 200px);
+  padding: 2px;
+  overflow-y: auto;
+}
+.ask-cloud .ai-source-chip { flex: none; }
+.ask-cloud-source {
+  min-width: 0;
+  line-height: 1.55;
+}
+.ask-cloud-source strong { font-weight: 550; color: var(--ink); }
+.ask-cloud-source span { color: var(--ink-soft); }
+.ask-report-row {
+  margin: 0 0 6px 2px;
+  font-size: 11px;
+  color: var(--ink-soft);
+}
+.ask-report-row > span {
+  margin-left: auto;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.ask-report-row button, .ask-report-row svg { flex: none; }
+.ask-cloud .ai-disclaimer {
+  line-height: 1.5;
+  color: var(--ink-soft);
+}

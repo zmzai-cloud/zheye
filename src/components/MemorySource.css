@@ -1,0 +1,137 @@
+.memory-entry, .memory-launch, .memory-browser header, .memory-switch,
+.memory-switch button, .memory-bank, .memory-browser form, .memory-angles,
+.memory-results button > span:first-child, .memory-browser footer, .memory-pager {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.memory-entry { gap: 20px; flex-wrap: wrap; }
+.memory-launch {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-soft);
+  padding: 5px 0;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.memory-launch:hover, .memory-browser small button, .memory-browser [role=alert] button,
+.palette-footer .memory-launch { color: var(--accent); }
+.palette-footer .memory-launch { margin-right: auto; }
+.memory-overlay { z-index: 120; }
+.memory-browser.modal-card {
+  display: flex;
+  flex-direction: column;
+  width: min(592px, 100%);
+  max-height: min(760px, calc(100vh - 60px));
+  gap: 14px;
+  padding: 20px 24px;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.memory-browser header { gap: 12px; min-height: 32px; }
+.memory-browser header > :last-child { margin-left: auto; }
+.memory-browser header strong { font-size: 15px; }
+.memory-switch { gap: 22px; }
+.memory-switch button {
+  position: relative;
+  color: var(--ink-soft);
+  padding: 6px 0;
+  font-size: 14px;
+  font-weight: 550;
+}
+.memory-switch [aria-pressed=true] { color: var(--ink); }
+.memory-switch [aria-pressed=true]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -2px;
+  height: 2px;
+  background: var(--accent);
+}
+.memory-bank, .memory-browser small, .memory-results em, .memory-empty, .memory-browser [role=status] {
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+.memory-bank { gap: 12px; }
+.memory-bank .memory-launch { margin-left: auto; color: var(--accent); }
+.memory-bank select {
+  max-width: 48%;
+  background: transparent;
+  border: 0;
+  font-weight: 550;
+  color: var(--ink);
+  font-size: 13px;
+  padding: 4px 0;
+  text-overflow: ellipsis;
+}
+.memory-browser form {
+  border: 1px solid var(--zm-rule);
+  border-radius: 10px;
+  padding: 5px 5px 5px 13px;
+  color: var(--ink-soft);
+}
+.memory-browser form:focus-within { border-color: var(--accent); }
+.memory-browser input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: 0;
+  color: var(--ink);
+  background: transparent;
+  font-size: 14px;
+  user-select: text;
+}
+.memory-angles { flex-wrap: wrap; gap: 6px; }
+.memory-angles button, .memory-pager button {
+  padding: 4px 9px;
+  border-radius: 6px;
+  color: var(--ink-soft);
+  font-size: 12px;
+  background: rgba(var(--ink-rgb), .045);
+}
+.memory-angles button:hover { color: var(--accent); background: var(--accent-soft); }
+.memory-browser small button { margin-left: 8px; }
+.memory-results, .memory-browser article {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  margin: 0 -10px;
+  padding: 0 10px;
+}
+.memory-results > button {
+  display: block;
+  text-align: left;
+  padding: 12px 9px;
+  width: 100%;
+  color: var(--ink);
+  border-radius: 8px;
+}
+.memory-results > button:hover { background: rgba(var(--ink-rgb), .045); }
+.memory-results button > span:first-child { font-weight: 550; }
+.memory-results button > span + span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  margin: 5px 0 0 22px;
+  color: var(--ink-soft);
+}
+.memory-results em { margin-left: auto; font-style: normal; white-space: nowrap; }
+.memory-browser article { user-select: text; line-height: 1.8; }
+.memory-browser article h3 { margin: 6px 0 14px; font-size: 19px; }
+.memory-browser pre { white-space: pre-wrap; font: inherit; margin: 6px 0; }
+.memory-browser article > div { margin: 10px 0; padding: 6px 10px; }
+.memory-browser blockquote, .memory-warning {
+  border-left: 2px solid var(--accent);
+  margin: 0;
+  padding: 8px 14px;
+  background: var(--accent-soft);
+}
+.memory-warning p { margin: 4px 0 0; color: var(--ink-soft); }
+.memory-browser .is-passage { background: rgba(var(--ink-rgb), .04); }
+.memory-browser footer { border-top: 1px solid var(--zm-rule); padding-top: 12px; justify-content: flex-end; }
+.memory-browser footer .memory-launch { margin-right: auto; }
+.memory-browser [role=alert] { color: var(--zm-danger); }
+.memory-browser :disabled { opacity: .55; }
+@media (max-height: 560px) { .memory-browser.modal-card { overflow-y: auto; gap: 9px; } }
