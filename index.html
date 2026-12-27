@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>思考主题 · 折页设计手记</title>
+<meta name="description" content="三个可交互的虚构案例。看看新证据，试着修改一句判断，记下还想继续追问的事。">
+<link rel="icon" href="zheye.svg">
+<link rel="stylesheet" href="paper.css">
+<script defer src="book.js"></script>
+</head>
+<body>
+<header class="wrap">
+ <div class="brand"><img width="36" height="36" alt="" src="zheye.svg"><b>折页</b><span>交互原型</span></div>
+ <div class="tools"><a href="https://github.com/zmzai-cloud/.github/blob/main/wiki/overseas/Zheye-Topics.md" target="_blank" rel="noopener">设计说明 ↗</a><button id="export"><svg viewBox="0 0 24 24"><path d="M12 2v13m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>导出手记</button></div>
+</header>
+<main class="wrap">
+ <section class="cover">
+  <div class="eyebrow">ZHEYE　/　DESIGN JOURNAL</div>
+  <h1>思考主题</h1>
+  <p>折页整理新线索，你决定是否改主意。</p>
+ </section>
+ <noscript>打开 JavaScript 可体验三个示例。也可以直接阅读上方的设计说明。</noscript>
+ <nav id="chapters" aria-label="选择示例主题"></nav>
+ <div id="book" hidden>
+  <div class="head"><span class="kicker" id="folio"></span><h2 id="question"></h2></div>
+  <div class="spread">
+   <article>
+    <div class="row"><h3>我的认识</h3><button id="edit"><svg viewBox="0 0 24 24"><path d="m4 16 13-13 4 4-13 13-5 1zM14 6l4 4"/></svg>自己改</button></div>
+    <p id="belief"></p>
+    <button id="history"></button>
+    <section class="aside">
+     <div class="row"><h3><svg viewBox="0 0 24 24"><path d="M10 4Q10 13 2 13Q10 13 10 22Q10 13 18 13Q10 13 10 4ZM19 1Q19 6 15 6Q19 6 19 10Q19 6 23 6Q19 6 19 1Z"/></svg>折页的观察</h3><small>示例推断</small></div>
+     <p id="insight"></p>
+     <div id="actions" class="actions"></div>
+    </section>
+   </article>
+   <aside>
+    <div class="row"><h3>原始材料</h3><small>虚构示例 · 点开看原文</small></div>
+    <div id="sources"></div>
+   </aside>
+  </div>
+  <section class="notes">
+   <div class="row"><h3><label for="memo">留给下次的想法</label></h3><small role="status" id="status"></small></div>
+   <p id="prompt"></p>
+   <textarea id="memo" maxlength="12000" rows="4" placeholder="写下一句疑问，或者一件想试的事……"></textarea>
+   <div class="row privacy"><small>手记仅保存在此浏览器，清理站点数据会丢失。请勿填写敏感信息，可导出 Markdown 留存。</small><button id="reset">重置本题</button></div>
+  </section>
+ </div>
+</main>
+<footer class="wrap"><span>折页 · 产品构想　/　未接入真实 AI 或个人资料</span><a href="https://github.com/zmzai-cloud/zheye/tree/gh-pages">页面源码 ↗</a></footer>
+<dialog aria-labelledby="dialogTitle">
+ <div class="row"><h3 id="dialogTitle"></h3><button id="close" aria-label="关闭">×</button></div>
+ <div id="detail"></div><div id="choices" class="actions"></div>
+</dialog>
+</body></html>
