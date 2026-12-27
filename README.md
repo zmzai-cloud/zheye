@@ -6,7 +6,7 @@
 
 [官网](https://zheye.zmzai.cloud) · [下载桌面应用](https://github.com/zmzai-cloud/zheye/releases/latest) · [更新日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [MIT 许可](LICENSE)
 
-本文介绍当前开发版。已发布安装包的功能以对应版本的[发布说明](https://github.com/zmzai-cloud/zheye/releases)为准。
+[v0.4.0 发布说明](https://github.com/zmzai-cloud/zheye/releases/tag/v0.4.0) · [长期记忆与资料库指南](docs/MEMORY.md)
 
 [观看 45 秒产品演示](https://zheye.zmzai.cloud/zheye.mp4?v=031-45) · 从西湖手记到路线白板，再用 AI 整理旅行资料、点击引用回到原文。片中 AI 内容为预设示例。
 
