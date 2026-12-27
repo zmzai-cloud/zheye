@@ -51,7 +51,9 @@ jobs:
       - run: pnpm test
       - run: cargo test --workspace --locked --target $env:TARGET
       - name: Build the frontend, desktop and NSIS installer
-        run: pnpm exec tauri build --ci --bundles nsis --target $env:TARGET -- --locked
+        # NSIS is our only Windows format. Keep the payload byte-identical to
+        # the build output so the upgrade test can verify its full SHA-256.
+        run: pnpm exec tauri build --ci --bundles nsis --no-binary-patching --target $env:TARGET -- --locked
 
       - name: Verify x64 application and prepare installer checksum
         env:

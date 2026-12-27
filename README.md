@@ -83,7 +83,7 @@ cargo test --workspace
 
 ## 打包
 
-macOS 运行 `pnpm tauri build --bundles app`，Windows x64 运行 `pnpm tauri build --bundles nsis`。Windows 版的外部编辑器桥接暂限文件模式，采用 Unix 套接字的桌面 Agent 通道适用于 macOS。
+macOS 运行 `pnpm tauri build --bundles app`，Windows x64 运行 `pnpm tauri build --bundles nsis --no-binary-patching`。Windows 版的外部编辑器桥接暂限文件模式，采用 Unix 套接字的桌面 Agent 通道适用于 macOS。
 
 制作候选安装包、复核版本和校验下载文件时，请参阅[发布检查](RELEASING.md)。
 

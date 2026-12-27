@@ -84,7 +84,7 @@ function Test-Installation([string]$Expected) {
     $hash = Get-Sha256 $exe
     $reference = if ($Expected -eq $baseline) { $oldExeHash } else { $evidence.buildSha256 }
     if ($hash -ne $reference) {
-        throw "Installed executable differs from the expected $Expected binary"
+        throw "Installed $Expected executable SHA-256 mismatch (expected $reference, got $hash)"
     }
     if ((Get-Sha256 $source) -ne $evidence.noteSha256) { throw 'Installation modified the test note' }
 
