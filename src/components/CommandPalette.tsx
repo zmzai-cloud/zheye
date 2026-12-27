@@ -143,6 +143,13 @@ export function CommandPalette() {
         run: () => store.importLink(),
       },
       {
+        id: "cmd-ai-compare",
+        title: "对比多篇文档…",
+        subtitle: "2–6 篇页面",
+        keywords: "compare selected ai 区别 对比 比较 差异 冲突 指定页面",
+        run: () => store.openComparison(),
+      },
+      {
         id: "cmd-ai-organize",
         title: "AI 整理当前页 / 所选页面…",
         subtitle: store.selectedPaths.length
@@ -180,6 +187,12 @@ export function CommandPalette() {
         subtitle: "⌘J",
         keywords: "ai ask chat memory 记忆 问答 提问 助手",
         run: () => store.toggleAi(),
+      },
+      {
+        id: "cmd-ai-models",
+        title: t("AI 与模型"),
+        keywords: "models ollama lm studio api key 自定义 模型 设置 本地 账号",
+        run: () => store.setSettingsOpen(true, "ai"),
       },
       {
         id: "cmd-ai-write",

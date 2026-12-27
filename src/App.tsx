@@ -1,5 +1,5 @@
 import { SlidingPanel } from "./components/SlidingPanel";
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 
 import { CommandPalette } from "./components/CommandPalette";
 import { ContentArea } from "./components/ContentArea";
@@ -13,7 +13,6 @@ import {
 } from "./components/M3Dialogs";
 import { GlobalReplaceDialog, TemplatesDialog } from "./components/M4Dialogs";
 import { MindMapDialog } from "./components/MindMapDialog";
-import { WhiteboardEditor } from "./components/WhiteboardEditor";
 import { AiWriteDialog } from "./components/AiWriteDialog";
 import { AiOrganizeDialog } from "./components/AiOrganizeDialog";
 import { applyStyleConfig } from "./lib/style";
@@ -38,6 +37,22 @@ import { Toasts } from "./components/Toasts";
 import { Welcome } from "./components/Welcome";
 import { useModalFocus } from "./lib/useModalFocus";
 import { useAppStore } from "./store/app";
+
+const WhiteboardEditor = lazy(async () => {
+  const { WhiteboardEditor } = await import("./components/WhiteboardEditor")
+    .catch(() => ({ WhiteboardEditor: WhiteboardLoadError }));
+  return { default: WhiteboardEditor };
+});
+
+function WhiteboardLoadError() {
+  useEffect(() => {
+    const store = useAppStore.getState();
+    if (!store.whiteboard) return;
+    store.closeWhiteboard();
+    store.toast("白板组件加载失败，请重新启动折页后再试", "error");
+  }, []);
+  return null;
+}
 
 let initStarted = false;
 
@@ -249,6 +264,7 @@ export default function App() {
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const focusMode = useAppStore((s) => s.focusMode);
   const quietWriting = useAppStore((s) => s.quietWriting);
+  const whiteboardOpen = useAppStore((s) => !!s.whiteboard);
 
   useEffect(() => {
     if (!quietWriting || focusMode) return;
@@ -384,14 +400,18 @@ export default function App() {
       <DialogLayer />
       <HistoryDialog />
       <LibraryDialog />
-      <SettingsDialog />
       <ShortcutsDialog />
       <GlobalReplaceDialog />
       <TemplatesDialog />
       <MindMapDialog />
-      <WhiteboardEditor />
+      {whiteboardOpen && (
+        <Suspense fallback={<div className="toasts" role="status"><div className="toast">正在加载白板…</div></div>}>
+          <WhiteboardEditor />
+        </Suspense>
+      )}
       <AiWriteDialog />
       <AiOrganizeDialog />
+      <SettingsDialog />
       <PageCustomizeDialog />
       <div className="grain-overlay" aria-hidden="true" />
       <Toasts />

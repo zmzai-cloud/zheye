@@ -7,6 +7,9 @@ import type { MindMapNode } from "./mindmap";
 
 let getMarkdownFn: (() => string) | null = null;
 let scrollToHeadingFn: ((pos: number) => void) | null = null;
+export type ParagraphTarget = HTMLElement | "loading" | "changed" | "ambiguous" | "unsupported";
+type FindParagraph = (version: number, markdown: string) => ParagraphTarget;
+let findParagraphFn: FindParagraph | null = null;
 let getBlockSnippetFn: (() => string | null) | null = null;
 let replaceInPageFn: ((query: string, replacement: string, all: boolean) => number) | null = null;
 let getSelectionFn: (() => EditorSelectionInfo | null) | null = null;
@@ -38,6 +41,7 @@ export interface EditorSelectionInfo {
 export function setEditorBridge(bridge: {
   getMarkdown: () => string;
   scrollToHeading: (pos: number) => void;
+  findParagraph: FindParagraph;
   getBlockSnippet: () => string | null;
   replaceInPage: (query: string, replacement: string, all: boolean) => number;
   getSelection: () => EditorSelectionInfo | null;
@@ -55,6 +59,7 @@ export function setEditorBridge(bridge: {
 }) {
   getMarkdownFn = bridge.getMarkdown;
   scrollToHeadingFn = bridge.scrollToHeading;
+  findParagraphFn = bridge.findParagraph;
   getBlockSnippetFn = bridge.getBlockSnippet;
   replaceInPageFn = bridge.replaceInPage;
   getSelectionFn = bridge.getSelection;
@@ -68,6 +73,7 @@ export function setEditorBridge(bridge: {
 export function clearEditorBridge() {
   getMarkdownFn = null;
   scrollToHeadingFn = null;
+  findParagraphFn = null;
   getBlockSnippetFn = null;
   replaceInPageFn = null;
   getSelectionFn = null;
@@ -84,6 +90,10 @@ export function getEditorMarkdown(): string | null {
 
 export function scrollToHeading(pos: number) {
   scrollToHeadingFn?.(pos);
+}
+
+export function findEditorParagraph(version: number, markdown: string): ParagraphTarget {
+  return findParagraphFn?.(version, markdown) ?? "loading";
 }
 
 export function getCurrentBlockSnippet(): string | null {

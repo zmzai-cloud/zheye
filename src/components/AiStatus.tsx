@@ -1,26 +1,25 @@
 import { useEffect, useState } from "react";
-import { Loader2, RotateCcw } from "lucide-react";
-import { useAppStore } from "../store/app";
+import { ChevronDown, Loader2 } from "lucide-react";
+import { canUseAi, useAppStore } from "../store/app";
+import { useT } from "../lib/i18n";
 
-export function AiChannel() {
+export function AiChannel({ compact = false, busy = false }: { compact?: boolean; busy?: boolean }) {
   const local = useAppStore((s) => s.localAi);
-  const loggedIn = useAppStore((s) => s.auth?.loggedIn);
-  const refresh = useAppStore((s) => s.refreshLocalAi);
-  if (!local) return <div className="ai-channel">正在检测 ZMZAI Code…</div>;
+  const connected = useAppStore(canUseAi);
+  const settings = useAppStore((s) => s.setSettingsOpen);
+  const t = useT();
+  const provider = local?.kind === "auto"
+    ? local.available ? "ZMZAI Code" : "Memory"
+    : local?.kind === "custom" ? t("自定义模型") : local?.provider || "";
+  const model = connected && local?.available ? local.model : null;
+  const label = connected ? [provider, model].filter(Boolean).join(" · ") : t("选择模型");
   return (
-    <div className="ai-channel">
-      <span className="ai-route" title={local.provider ?? undefined}>
-        {local.available ? "本地 Code" : loggedIn ? "远程 Memory" : "AI 未连接"}
-      </span>
-      <span className="ai-model">
-        {local.available ? local.model || "默认模型" : local.reason || "本地 ZMZAI Code 不可用"}
-      </span>
-      {!local.available && (
-        <button type="button" className="icon-btn" onClick={() => void refresh()} title="重新检测本地 ZMZAI Code">
-          <RotateCcw size={13} />
-        </button>
-      )}
-    </div>
+    <button type="button" className={`ai-channel${compact ? " is-compact" : ""}`}
+      aria-haspopup="dialog" disabled={busy} title={`${t("AI 与模型")} · ${label}`}
+      onClick={() => settings(true, "ai")}>
+      <span className="ai-model">{label}</span>
+      <ChevronDown size={13} aria-hidden />
+    </button>
   );
 }
 

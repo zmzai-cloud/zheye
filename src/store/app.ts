@@ -1,5 +1,6 @@
 import { moveShares } from "../lib/share";
 import { create } from "zustand";
+import { activeChat, chatTitle, checkpoint, emptyBook, loadBook, resumedScope, saveBook, type ChatBook } from "./chatHistory";
 
 import {
   applyAiResultToEditor,
@@ -10,6 +11,7 @@ import {
 } from "../lib/editorBridge";
 import type { WhiteboardData } from "../lib/whiteboard";
 import { applyAppearance, normalizePrefs } from "../lib/appearance";
+import { answerMarkdown, isAskPage, MAX_ASK_PAGES, sameAskScope, scopeError, sourcesForHistory, SPACE_SCOPE } from "../lib/ask";
 import { findRangeForText, flashRangeHighlight, scrollRangeIntoView } from "../lib/domSearch";
 import {
   ipc,
@@ -30,6 +32,7 @@ import { applySpaceTheme } from "../lib/theme";
 import { readDraft, removeDraft, writeDraft } from "../lib/drafts";
 import type {
   AskHistoryTurn,
+  AskScope,
   AskSource,
   AskStreamPayload,
   AiActionStreamPayload,
@@ -121,6 +124,8 @@ export interface AiTurn {
   content: string;
   sources?: AskSource[];
   channel?: "local" | "memory";
+  historyScope?: string;
+  scope?: AskScope;
   streaming?: boolean;
   error?: string;
   stopped?: boolean;
@@ -131,6 +136,7 @@ export interface AiTurn {
 export interface AiOrganizeSeed {
   spaceId: string;
   paths: string[];
+  report?: { topic: string; pageIds: (string | null)[] };
 }
 
 export interface AiWriteState {
@@ -156,10 +162,6 @@ function makeId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function chatStorageKey(spaceId: string): string {
-  return `tome.ai.${spaceId}`;
-}
-
 const invalidResponse = "AI 服务返回了网页，未能生成内容。请重试。";
 
 function isWebPage(text: string) {
@@ -170,48 +172,57 @@ function aiError(message: string) {
   return isWebPage(message) || message.trimStart().startsWith("<") ? invalidResponse : message;
 }
 
-function loadChatTurns(spaceId: string): AiTurn[] {
-  try {
-    const raw = localStorage.getItem(chatStorageKey(spaceId));
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter(
-        (item): item is AiTurn =>
-          Boolean(item) &&
-          typeof item === "object" &&
-          ["user", "assistant"].includes((item as AiTurn).role) &&
-          typeof (item as AiTurn).content === "string",
-      )
-      .map((turn) => {
-        if (turn.role === "user") return turn;
-        const invalid = isWebPage(turn.content);
-        const error = invalid ? invalidResponse : typeof turn.error === "string" ? aiError(turn.error) : undefined;
-        return {
-          ...turn,
-          content: invalid ? "" : turn.content,
-          streaming: false,
-          stopped: !error && (turn.stopped || turn.streaming || (!turn.content && !turn.llmDisabled)),
-          error,
-        };
-      });
-  } catch {
-    return [];
-  }
+export function canUseAi({ localAi, auth }: { localAi: LocalAiStatus | null; auth: AuthStatus | null }) {
+  if (!localAi) return false;
+  if (localAi.kind === "account") return localAi.available && Boolean(auth?.modelSession);
+  return localAi.available || (localAi.kind === "auto" && Boolean(auth?.loggedIn));
 }
 
-function persistChatTurns(spaceId: string, turns: AiTurn[]): void {
-  try {
-    localStorage.setItem(
-      chatStorageKey(spaceId),
-      JSON.stringify(turns.slice(-60).map((turn) =>
-        turn.streaming ? { ...turn, stopped: true, streaming: false } : turn,
-      )),
-    );
-  } catch {
-    // Storage full/unavailable: chat history stays in memory.
-  }
+function restoreTurn(turn: AiTurn): AiTurn {
+  if (turn.role === "user") return turn;
+  const invalid = isWebPage(turn.content);
+  const error = invalid ? invalidResponse : typeof turn.error === "string" ? aiError(turn.error) : undefined;
+  return {
+    ...turn,
+    content: invalid ? "" : turn.content,
+    streaming: false,
+    stopped: !error && (turn.stopped || turn.streaming || (!turn.content && !turn.llmDisabled)),
+    error,
+  };
+}
+
+function finishAskTurn(turn: AiTurn): AiTurn {
+  return { ...turn, streaming: false, sources: turn.sources && sourcesForHistory(turn.content, turn.sources) };
+}
+
+// aiTurns holds the live stream. Only checkpoint the conversation at request
+// boundaries, so each delta updates neither disk nor the full history list.
+function saveChat(state: AppStore, spaceId: string, turns: AiTurn[]) {
+  const previous = state.aiBooks[spaceId] ?? emptyBook;
+  const book = saveBook(spaceId, checkpoint(previous, turns, makeId));
+  return {
+    aiTurns: { ...state.aiTurns, [spaceId]: turns },
+    aiBooks: { ...state.aiBooks, [spaceId]: book },
+  };
+}
+
+function draftKey(spaceId: string, book: ChatBook = emptyBook) {
+  return JSON.stringify([spaceId, book.activeId]);
+}
+
+export function currentChatDraft(state: AppStore) {
+  const spaceId = state.activeSpaceId;
+  return spaceId ? state.aiDrafts[draftKey(spaceId, state.aiBooks[spaceId])] : undefined;
+}
+
+function displayChat(state: AppStore, spaceId: string, book: ChatBook) {
+  return {
+    aiBooks: { ...state.aiBooks, [spaceId]: book },
+    aiTurns: { ...state.aiTurns, [spaceId]: activeChat(book)?.turns ?? [] },
+    ...(state.activeSpaceId === spaceId && {
+      askScope: state.aiDrafts[draftKey(spaceId, book)]?.scope ?? resumedScope(book),
+    }),
+  };
 }
 
 const bankInFlight = new Map<string, Promise<string | null>>();
@@ -254,13 +265,16 @@ interface AppStore {
   bankErrors: Record<string, string>;
   aiOpen: boolean;
   aiTurns: Record<string, AiTurn[]>;
+  aiBooks: Record<string, ChatBook>;
+  aiDrafts: Record<string, { text: string; scope: AskScope }>;
+  askScope: AskScope;
   aiRequest: { requestId: string; spaceId: string; turnId: string } | null;
   aiWrite: AiWriteState | null;
   aiOrganize: AiOrganizeSeed | null;
   syncSpaces: Record<string, SyncSpaceStatus>;
   syncUnauthorized: boolean;
   settingsOpen: boolean;
-  settingsPage: "appearance" | "sync";
+  settingsPage: "appearance" | "sync" | "ai";
   shortcutsOpen: boolean;
   globalReplaceOpen: boolean;
   templatesOpen: boolean;
@@ -294,9 +308,15 @@ interface AppStore {
   readSpaceBank: (spaceId?: string) => Promise<string | null>;
   toggleAi: (open?: boolean) => void;
   initAiForSpace: (spaceId: string) => void;
-  sendAiMessage: (text: string) => Promise<void>;
+  setAskScope: (scope: AskScope) => void;
+  openComparison: () => void;
+  sendAiMessage: (text: string, scope?: AskScope) => Promise<void>;
   stopAi: () => void;
   newAiChat: () => void;
+  selectAiChat: (id: string) => void;
+  renameAiChat: (id: string, title: string) => void;
+  deleteAiChat: (id: string) => void;
+  setChatInput: (text: string) => void;
   retryAi: (turnId: string) => Promise<void>;
   handleAskStream: (payload: AskStreamPayload) => void;
   openAiWrite: (
@@ -316,7 +336,7 @@ interface AppStore {
   handleAiActionStream: (payload: AiActionStreamPayload) => void;
   saveAnswerAsPage: (turnId: string) => Promise<void>;
   handleSyncState: (payload: SyncStatePayload) => void;
-  setSettingsOpen: (open: boolean, page?: "appearance" | "sync") => void;
+  setSettingsOpen: (open: boolean, page?: "appearance" | "sync" | "ai") => void;
   setShortcutsOpen: (open: boolean) => void;
   setGlobalReplaceOpen: (open: boolean) => void;
   setTemplatesOpen: (open: boolean) => void;
@@ -444,6 +464,7 @@ let savingPromise: Promise<void> | null = null;
 let editSeq = 0;
 let draftTimer: ReturnType<typeof setTimeout> | null = null;
 const missingNoticePaths = new Set<string>();
+const pendingVaultRefreshes = new Set<string>();
 let prefsTimer: ReturnType<typeof setTimeout> | null = null;
 let layoutTimer: ReturnType<typeof setTimeout> | null = null;
 let toastSeq = 0;
@@ -653,6 +674,16 @@ function schedulePrefsPersist() {
     const prefs = useAppStore.getState().prefs;
     void ipc.prefsSet(prefs).catch(() => {});
   }, 350);
+}
+
+function followMovedPath(spaceId: string, from: string, to: string) {
+  moveShares(spaceId, from, to);
+  const { activeSpaceId, askScope, setAskScope } = useAppStore.getState();
+  if (activeSpaceId !== spaceId || askScope.kind !== "selected") return;
+  const paths = askScope.paths.map((path) =>
+    path === from || path.startsWith(from + "/") ? to + path.slice(from.length) : path,
+  );
+  setAskScope({ ...askScope, paths });
 }
 
 function rememberRecent(path: string, title: string) {
@@ -960,6 +991,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
   bankErrors: {},
   aiOpen: false,
   aiTurns: {},
+  aiBooks: {},
+  aiDrafts: {},
+  askScope: SPACE_SCOPE,
   aiRequest: null,
   aiWrite: null,
   aiOrganize: null,
@@ -1058,6 +1092,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (get().activeSpaceId !== spaceId) {
       set({
         activeSpaceId: spaceId,
+        askScope: SPACE_SCOPE,
         aiOrganize: null,
         tree: [],
         page: null,
@@ -1073,6 +1108,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
       });
     }
     get().initAiForSpace(spaceId);
+    const book = get().aiBooks[spaceId];
+    if (book) set({ askScope: currentChatDraft(get())?.scope ?? resumedScope(book) });
     void get().refreshBookmarks();
     void get().refreshReadonly();
     void get().loadPins();
@@ -1577,7 +1614,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         if (!spaceId || !value.trim()) return;
         try {
           const newPath = await ipc.vaultRename(spaceId, path, value.trim());
-          moveShares(spaceId, path, newPath);
+          followMovedPath(spaceId, path, newPath);
           const page = get().page;
           const mapPath = (value: string | null): string | null => {
             if (!value) return value;
@@ -1859,13 +1896,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
     try {
       const localAi = await ipc.localAiStatus();
       set({ localAi });
-    } catch {
+    } catch (error) {
+      const payload = await isIpcError(error);
       set({
         localAi: {
           available: false,
           provider: null,
           model: null,
-          reason: "本地 ZMZAI Code 不可用",
+          reason: payload?.message ?? "无法读取 AI 模型配置",
         },
       });
     }
@@ -1877,6 +1915,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     try {
       const auth = await ipc.authLogin();
       set({ auth, authBusy: false });
+      await get().refreshLocalAi();
       get().toast("已登录 ZMZAI 账号", "success");
       void get().readSpaceBank();
     } catch (error) {
@@ -1891,6 +1930,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     try {
       const auth = await ipc.authLogout();
       set({ auth, bankIds: {}, bankErrors: {} });
+      await get().refreshLocalAi();
       get().toast("已退出 ZMZAI 账号", "info");
     } catch (error) {
       const payload = await isIpcError(error);
@@ -1938,33 +1978,71 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (!spaceId) return;
     get().initAiForSpace(spaceId);
     void get().refreshLocalAi();
-    if (!get().localAi?.available && get().auth?.loggedIn) {
+    if (!get().localAi?.available && canUseAi(get())) {
       void get().readSpaceBank(spaceId);
     }
   },
 
   initAiForSpace: (spaceId) => {
     if (!spaceId || get().aiTurns[spaceId]) return;
-    const turns = loadChatTurns(spaceId);
-    set((state) => ({ aiTurns: { ...state.aiTurns, [spaceId]: turns } }));
+    set(displayChat(get(), spaceId, loadBook(spaceId, restoreTurn)));
   },
 
-  sendAiMessage: async (text) => {
-    const trimmed = text.trim();
+  setChatInput: (text) => {
     const state = get();
     const spaceId = state.activeSpaceId;
+    if (!spaceId) return;
+    const key = draftKey(spaceId, state.aiBooks[spaceId]);
+    set({ aiDrafts: { ...state.aiDrafts, [key]: { text, scope: state.askScope } } });
+  },
+
+  setAskScope: (askScope) => {
+    const state = get();
+    const spaceId = state.activeSpaceId;
+    if (!spaceId) return;
+    const key = draftKey(spaceId, state.aiBooks[spaceId]);
+    set({ askScope, aiDrafts: { ...state.aiDrafts, [key]: { text: state.aiDrafts[key]?.text ?? "", scope: askScope } } });
+  },
+
+  openComparison: () => {
+    const { selectedPaths, page, toast, aiRequest } = get();
+    if (aiRequest) return toast("请等当前问答结束后再对比", "info");
+    if (selectedPaths.length > MAX_ASK_PAGES || !selectedPaths.every(isAskPage)) {
+      toast("请选择最多 6 篇 Markdown 页面，排除文件夹和数据库", "info");
+      return;
+    }
+    const paths = selectedPaths.length ? selectedPaths : page && isAskPage(page.path) ? [page.path] : [];
+    get().setAskScope({ kind: "selected", paths: [...paths], compare: true });
+    get().toggleAi(true);
+  },
+
+  sendAiMessage: async (text, requested) => {
+    const trimmed = text.trim();
+    const spaceId = get().activeSpaceId;
     if (!trimmed || !spaceId) return;
+    get().initAiForSpace(spaceId);
+    const state = get();
     const localReady = Boolean(state.localAi?.available);
-    if (!localReady && !state.auth?.loggedIn) {
-      state.toast("请先登录 ZMZAI 账号，或安装并配置本地 ZMZAI Code", "info");
+    if (!canUseAi(state)) {
+      state.setSettingsOpen(true, "ai");
       return;
     }
     if (state.aiRequest) return;
-    const existing = get().aiTurns[spaceId] ?? [];
+    const scope = requested ?? (state.askScope.kind === "current"
+      ? { ...state.askScope, paths: state.page ? [state.page.path] : [] }
+      : state.askScope);
+    const problem = scopeError(scope, localReady);
+    if (problem) {
+      state.toast(problem, "info");
+      return;
+    }
+    const existing = state.aiTurns[spaceId] ?? [];
+    const historyScope = state.localAi?.historyScope;
     const history: AskHistoryTurn[] = existing
       .flatMap((turn, i) => {
         const question = existing[i - 1];
-        if (turn.role !== "assistant" || question?.role !== "user" ||
+        if (turn.role !== "assistant" || question?.role !== "user" || turn.historyScope !== historyScope ||
+            !sameAskScope(turn.scope, scope) ||
             !turn.content.trim() || turn.error || turn.stopped || turn.streaming) return [];
         return [question, turn];
       })
@@ -1974,6 +2052,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       id: makeId(),
       role: "user",
       content: trimmed,
+      scope,
       createdAt: Date.now(),
     };
     const assistantTurn: AiTurn = {
@@ -1981,33 +2060,42 @@ export const useAppStore = create<AppStore>((set, get) => ({
       role: "assistant",
       content: "",
       channel: localReady ? "local" : "memory",
+      historyScope,
+      scope,
       streaming: true,
       createdAt: Date.now(),
     };
     const turns = [...existing, userTurn, assistantTurn];
-    persistChatTurns(spaceId, turns);
     const requestId = makeId();
-    set((current) => ({
-      aiTurns: { ...current.aiTurns, [spaceId]: turns },
+    const aiDrafts = { ...state.aiDrafts };
+    const key = draftKey(spaceId, state.aiBooks[spaceId]);
+    // Retrying a failed response must not discard an unrelated typed draft.
+    if (!aiDrafts[key]?.text || aiDrafts[key].text.trim() === trimmed) delete aiDrafts[key];
+    set({
+      ...saveChat(state, spaceId, turns),
+      aiDrafts,
       aiRequest: { requestId, spaceId, turnId: assistantTurn.id },
-    }));
+    });
     const fail = (message: string) => {
       const current = get();
       if (current.aiRequest?.requestId !== requestId) return;
       const updated = (current.aiTurns[spaceId] ?? []).map((turn) =>
         turn.id === assistantTurn.id
-          ? { ...turn, streaming: false, error: aiError(message) }
+          ? finishAskTurn({ ...turn, error: aiError(message) })
           : turn,
       );
-      persistChatTurns(spaceId, updated);
       set((s) => ({
-        aiTurns: { ...s.aiTurns, [spaceId]: updated },
+        ...saveChat(s, spaceId, updated),
         ...(s.aiRequest?.requestId === requestId ? { aiRequest: null } : {}),
       }));
     };
     try {
       await get().flushSave();
       if (get().aiRequest?.requestId !== requestId) return;
+      if (get().activeSpaceId !== spaceId || get().page?.dirty) {
+        fail("空间已切换或页面尚未保存，请确认后重试");
+        return;
+      }
       if (!localReady) {
         const bankId = await ipc.spaceBankId(spaceId);
         if (!bankId) {
@@ -2020,7 +2108,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         }));
         if (get().aiRequest?.requestId !== requestId) return;
       }
-      await ipc.askStart(requestId, spaceId, trimmed, history);
+      await ipc.askStart(requestId, spaceId, trimmed, history, historyScope ?? "", scope);
     } catch (error) {
       const payload = await isIpcError(error);
       if (payload?.code === "UNAUTHENTICATED") {
@@ -2039,26 +2127,60 @@ export const useAppStore = create<AppStore>((set, get) => ({
     void ipc.askCancel(request.requestId).catch(() => {});
     const turns = (get().aiTurns[request.spaceId] ?? []).map((turn) =>
       turn.id === request.turnId
-        ? { ...turn, streaming: false, stopped: true }
+        ? finishAskTurn({ ...turn, stopped: true })
         : turn,
     );
-    persistChatTurns(request.spaceId, turns);
     set((state) => ({
-      aiTurns: { ...state.aiTurns, [request.spaceId]: turns },
+      ...saveChat(state, request.spaceId, turns),
       aiRequest: null,
     }));
   },
 
   newAiChat: () => {
-    const spaceId = get().activeSpaceId;
-    if (!spaceId) return;
-    if (get().aiRequest?.spaceId === spaceId) get().stopAi();
-    try {
-      localStorage.removeItem(chatStorageKey(spaceId));
-    } catch {
-      // ignore
+    const state = get();
+    const id = state.activeSpaceId;
+    if (!id || state.aiRequest?.spaceId === id) return;
+    const book = state.aiBooks[id];
+    if (!book?.activeId) return;
+    set(displayChat(state, id, saveBook(id, { ...book, activeId: null })));
+  },
+
+  selectAiChat: (chatId) => {
+    const state = get();
+    const id = state.activeSpaceId;
+    if (!id || state.aiRequest?.spaceId === id) return;
+    const book = state.aiBooks[id];
+    if (!book || book.activeId === chatId || !book.chats.some((c) => c.id === chatId)) return;
+    set(displayChat(state, id, saveBook(id, { ...book, activeId: chatId })));
+  },
+
+  renameAiChat: (chatId, value) => {
+    const state = get();
+    const id = state.activeSpaceId;
+    const title = chatTitle(value);
+    if (!id || state.aiRequest?.spaceId === id || !title) return;
+    const book = state.aiBooks[id];
+    if (!book?.chats.some((c) => c.id === chatId)) return;
+    const chats = book.chats.map((c) => c.id === chatId ? { ...c, title } : c);
+    const saved = saveBook(id, { ...book, chats });
+    set({ aiBooks: { ...state.aiBooks, [id]: saved } });
+  },
+
+  deleteAiChat: (chatId) => {
+    const state = get();
+    const id = state.activeSpaceId;
+    if (!id || state.aiRequest?.spaceId === id) return;
+    const book = state.aiBooks[id];
+    if (!book?.chats.some((c) => c.id === chatId)) return;
+    const chats = book.chats.filter((c) => c.id !== chatId);
+    const next = saveBook(id, { ...book, chats, activeId: book.activeId === chatId ? null : book.activeId });
+    if (next.issue) {
+      state.toast("无法更新本机记录，对话尚未删除", "error");
+      return;
     }
-    set((state) => ({ aiTurns: { ...state.aiTurns, [spaceId]: [] } }));
+    const aiDrafts = { ...state.aiDrafts };
+    delete aiDrafts[draftKey(id, { ...book, activeId: chatId })];
+    set({ ...displayChat(state, id, next), aiDrafts });
   },
 
   retryAi: async (turnId) => {
@@ -2068,11 +2190,35 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const index = turns.findIndex((turn) => turn.id === turnId);
     const question = turns[index - 1];
     if (question?.role !== "user") return;
+    const original = turns[index];
+    const scope = original.scope ?? SPACE_SCOPE;
+    const problem = scopeError(scope, Boolean(get().localAi?.available));
+    if (problem || !canUseAi(get()) || original.historyScope !== get().localAi?.historyScope) {
+      get().toast(problem ?? "使用的模型已变更，请确认资料后重新提问", "info");
+      return;
+    }
+    // A retry uses the original pages, even if a different page is open now.
+    const paths = [...scope.paths];
+    try {
+      for (const [i, path] of paths.entries()) {
+        const id = original.sources?.find((source) => source.path === path)?.pageId;
+        if (!id) continue;
+        const resolved = await ipc.aiOrganizeSourcePath(spaceId, id);
+        if (!resolved) throw new Error();
+        paths[i] = resolved;
+      }
+    } catch {
+      get().toast("找不到原来的来源页，请重新选择页面", "info");
+      return;
+    }
+    const current = get();
+    if (current.activeSpaceId !== spaceId || current.aiRequest || current.aiTurns[spaceId] !== turns ||
+        current.localAi?.historyScope !== original.historyScope) return;
     // Only replace the final pair. Retrying an older question preserves later messages.
     if (index === turns.length - 1) {
-      set({ aiTurns: { ...aiTurns, [spaceId]: turns.slice(0, index - 1) } });
+      set({ aiTurns: { ...current.aiTurns, [spaceId]: turns.slice(0, index - 1) } });
     }
-    await get().sendAiMessage(question.content);
+    await get().sendAiMessage(question.content, { ...scope, paths });
   },
 
   openAiWrite: (action, selection, range, context = "") => {
@@ -2218,28 +2364,25 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const spaceId = state.activeSpaceId;
     if (!spaceId) return;
     const turn = (state.aiTurns[spaceId] ?? []).find((item) => item.id === turnId);
-    if (!turn || turn.role !== "assistant" || turn.streaming || turn.error || !turn.content.trim()) return;
+    if (!turn || turn.role !== "assistant" || turn.streaming || turn.stopped || turn.error || !turn.content.trim()) return;
     await get().flushSave();
-    const title = "AI 回答";
+    if (get().activeSpaceId !== spaceId || get().page?.dirty) return;
+    const title = turn.scope?.compare ? "文档对比" : "AI 回答";
     try {
+      const sources = await Promise.all((turn.sources ?? []).map(async (source) => {
+        if (turn.channel !== "local" || !source.pageId) return source;
+        const path = await ipc.aiOrganizeSourcePath(spaceId, source.pageId);
+        return path ? { ...source, path } : { ...source, path: undefined, text: `${source.path}（已移除）` };
+      }));
+      const content = answerMarkdown(title, turn.content, sources);
+      if (get().activeSpaceId !== spaceId) return;
       const created = await ipc.vaultCreatePage(spaceId, null, title);
-      const sources = (turn.sources ?? [])
-        .map(
-          (source) =>
-            `- [${source.index}] ${source.text.replace(/\s+/g, " ").slice(0, 200)}${
-              source.bankName ? `（${source.bankName}）` : ""
-            }`,
-        )
-        .join("\n");
-      const content = `# ${title}\n\n${turn.content.trim()}${
-        sources ? `\n\n## 参考来源\n\n${sources}` : ""
-      }\n`;
       await ipc.vaultWrite(spaceId, created.path, content, created.hash);
       if (get().activeSpaceId !== spaceId) return;
       await get().refreshTree();
       if (get().activeSpaceId !== spaceId) return;
       await get().openPage(created.path);
-      get().toast(`AI 回答已存为页面：${created.path}`);
+      get().toast(`${title}已存为页面：${created.path}`);
     } catch (error) {
       const payload = await isIpcError(error);
       get().toast(payload?.message ?? "保存回答失败", "error");
@@ -2258,13 +2401,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const turns = (state.aiTurns[spaceId] ?? []).map((turn) => {
         if (turn.id !== turnId) return turn;
         const next = typeof patch === "function" ? patch(turn) : patch;
-        return { ...turn, ...next };
+        const updated = { ...turn, ...next };
+        return finish ? finishAskTurn(updated) : updated;
       });
-      persistChatTurns(spaceId, turns);
-      set({
-        aiTurns: { ...state.aiTurns, [spaceId]: turns },
-        ...(finish ? { aiRequest: null } : {}),
-      });
+      // A scoped request may carry several thousand characters of source
+      // snapshots. Avoid rewriting the entire chat for every streamed token.
+      if (finish) set({ ...saveChat(state, spaceId, turns), aiRequest: null });
+      else set({ aiTurns: { ...state.aiTurns, [spaceId]: turns } });
     };
     switch (payload.event) {
       case "sources": {
@@ -3040,7 +3183,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       }
       try {
         const moved = await ipc.vaultMove(spaceId, path, parent || null);
-        moveShares(spaceId, path, moved);
+        followMovedPath(spaceId, path, moved);
         movedMap.set(path, moved);
         const page = get().page;
         if (page) {
@@ -3146,7 +3289,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       }
       try {
         const moved = await ipc.vaultMove(spaceId, path, targetParent || null);
-        moveShares(spaceId, path, moved);
+        followMovedPath(spaceId, path, moved);
         movedMap.set(path, moved);
         const page = get().page;
         if (page) {
@@ -3342,17 +3485,24 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   handleVaultChange: (payload) => {
     const state = get();
-    if (payload.spaceId !== state.activeSpaceId) return;
-    void get().refreshTree();
-    void ipc.searchInvalidate(payload.spaceId).catch(() => {});
-    set({
-      searchInvalidatedAt: Date.now(),
-      vaultTick: state.vaultTick + 1,
-    });
+    const { spaceId } = payload;
+    if (spaceId !== state.activeSpaceId) return;
+    // Imports and file watchers can send one event per page. Bound the delay
+    // from the first event, while checking the open file immediately below.
+    if (!pendingVaultRefreshes.has(spaceId)) {
+      pendingVaultRefreshes.add(spaceId);
+      setTimeout(() => {
+        pendingVaultRefreshes.delete(spaceId);
+        const current = get();
+        if (current.activeSpaceId !== spaceId) return;
+        void current.refreshTree();
+        void ipc.searchInvalidate(spaceId).catch(() => {});
+        set({ searchInvalidatedAt: Date.now(), vaultTick: current.vaultTick + 1 });
+      }, 16);
+    }
     const page = state.page;
     if (!page || !payload.paths.includes(page.path)) return;
-    const spaceId = state.activeSpaceId;
-    if (!spaceId) return;
+    const stillOpen = () => get().activeSpaceId === spaceId && get().page?.path === page.path;
     if (page.dirty) {
       // Conflict detection happens on the next save. Still tell the user when
       // the file disappeared so they are not surprised by a recreated page.
@@ -3361,7 +3511,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         .then(() => clearMissingNotice(spaceId, page.path))
         .catch(async (error) => {
           const payload = await isIpcError(error);
-          if (payload?.code === "NOT_FOUND") showMissingNotice(spaceId, page.path);
+          if (payload?.code === "NOT_FOUND" && stillOpen()) showMissingNotice(spaceId, page.path);
         });
       return;
     }
@@ -3369,7 +3519,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       .vaultRead(spaceId, page.path)
       .then((disk) => {
         const current = get().page;
-        if (!current || current.path !== disk.path || current.dirty) return;
+        if (!stillOpen() || !current || current.path !== disk.path || current.dirty) return;
         if (current.hash === disk.hash) return;
         set({
           page: {
@@ -3385,7 +3535,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       })
       .catch(async (error) => {
         const payload = await isIpcError(error);
-        if (payload?.code === "NOT_FOUND") showMissingNotice(spaceId, page.path);
+        if (payload?.code === "NOT_FOUND" && stillOpen()) showMissingNotice(spaceId, page.path);
       });
   },
 

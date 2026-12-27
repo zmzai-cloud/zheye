@@ -32,6 +32,7 @@ export function AccountButton({ compact = false }: { compact?: boolean }) {
         const rect = event.currentTarget.getBoundingClientRect();
         openMenu(rect.left, rect.top - 6, [
           { label: t("外观与设置…"), hint: "⌘,", onSelect: () => settings(true) },
+          { label: t("AI 与模型"), onSelect: () => settings(true, "ai") },
           { label: t("同步管理"), onSelect: () => settings(true, "sync") },
           { label: t("重新开始新手引导"), onSelect: () => void useAppStore.getState().replayGuide() },
           ...(!name ? [{ label: t("重新登录"), onSelect: () => void login() }] : []),

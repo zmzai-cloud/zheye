@@ -7,10 +7,13 @@ use base64::Engine as _;
 use notify::Watcher;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
+#[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 #[cfg(unix)]
 use tokio::net::UnixStream;
-use zheye_core::agent_ipc::{self, AgentIpcMeta, RpcErrorBody, RpcRequest, RpcResponse};
+use zheye_core::agent_ipc::RpcErrorBody;
+#[cfg(unix)]
+use zheye_core::agent_ipc::{self, AgentIpcMeta, RpcRequest, RpcResponse};
 use zheye_core::auth;
 use zheye_core::bookmarks::{self, Bookmark};
 use zheye_core::cards::{self, CardInfo, CardReference};
@@ -34,8 +37,11 @@ use zheye_core::trash::{self, TrashEntry};
 use zheye_core::vault::{self, PageContent, SavedAsset, TreeNode, WriteResult};
 use zheye_core::whiteboard::{self, WhiteboardData};
 
+mod ai_models;
+mod ask;
 mod auth_store;
 mod local_ai;
+mod model_client;
 #[cfg(target_os = "macos")]
 mod titlebar;
 
@@ -65,6 +71,7 @@ pub struct AiActionPayload {
     pub data: serde_json::Value,
 }
 
+#[cfg(unix)]
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AgentRequestPayload {
@@ -171,6 +178,7 @@ struct AppState {
     watchers: Mutex<HashMap<String, notify::RecommendedWatcher>>,
     style_watcher: Mutex<Option<notify::RecommendedWatcher>>,
     pat: Mutex<Option<String>>,
+    model_store: ai_models::ModelStore,
     asks: Mutex<HashMap<String, tauri::async_runtime::JoinHandle<()>>>,
     ai_actions: Mutex<HashMap<String, tauri::async_runtime::JoinHandle<()>>>,
     agent_pending: Mutex<
@@ -630,14 +638,20 @@ struct PageMeta {
 #[serde(rename_all = "camelCase")]
 struct AuthStatus {
     logged_in: bool,
+    model_session: bool,
     display_name: Option<String>,
     prefix: Option<String>,
     memory_base: String,
 }
 
-fn auth_status_for(logged_in: bool, display_name: Option<String>) -> AuthStatus {
+fn auth_status_for(
+    logged_in: bool,
+    model_session: bool,
+    display_name: Option<String>,
+) -> AuthStatus {
     AuthStatus {
         logged_in,
+        model_session,
         display_name,
         // Keep the wire format without exposing credential fragments to the webview.
         prefix: None,
@@ -676,7 +690,8 @@ fn unauthenticated() -> IpcError {
 fn auth_status(state: State<'_, AppState>) -> AuthStatus {
     let pat = state.current_pat();
     let name = pat.as_deref().and_then(auth_store::load_display_name);
-    auth_status_for(pat.is_some(), name)
+    let model_session = pat.as_deref().and_then(auth_store::load_session).is_some();
+    auth_status_for(pat.is_some(), model_session, name)
 }
 
 #[tauri::command]
@@ -689,11 +704,14 @@ async fn auth_login(state: State<'_, AppState>) -> IpcResult<AuthStatus> {
         let _ = tauri_plugin_opener::open_url(url, None::<&str>);
     })
     .await?;
-    auth_store::save_pat(&result.token)
-        .map_err(|err| IpcError::internal(format!("无法保存登录凭据到钥匙串: {err}")))?;
-    auth_store::save_display_name(&result.token, result.display_name.as_deref());
+    auth_store::save_login(
+        &result.token,
+        result.display_name.as_deref(),
+        &result.session,
+    )
+    .map_err(|err| IpcError::internal(format!("无法保存登录凭据到钥匙串: {err}")))?;
     *state.lock(&state.pat)? = Some(result.token);
-    Ok(auth_status_for(true, result.display_name))
+    Ok(auth_status_for(true, true, result.display_name))
 }
 
 #[tauri::command]
@@ -707,7 +725,7 @@ fn auth_logout(app: AppHandle, state: State<'_, AppState>) -> IpcResult<AuthStat
         }
     }
     emit_sync_state(&app);
-    Ok(auth_status_for(false, None))
+    Ok(auth_status_for(false, false, None))
 }
 
 #[tauri::command]
@@ -741,11 +759,7 @@ struct AskStreamPayload {
 }
 
 #[tauri::command]
-fn local_ai_status(state: State<'_, AppState>) -> local_ai::LocalAiStatus {
-    local_ai::status(&state.config_dir)
-}
-
-#[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn ask_start(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -753,16 +767,17 @@ fn ask_start(
     space_id: String,
     query: String,
     history: Vec<AskHistoryArg>,
+    history_scope: String,
+    scope: ask::Scope,
 ) -> IpcResult<()> {
-    let config_dir = state.config_dir.clone();
-    if local_ai::is_available(&config_dir) {
+    scope.validate()?;
+    if let Some(generator) = ai_models::generator(&state, Some(&history_scope))? {
         let entry = state.space_entry(&space_id)?;
         let root = PathBuf::from(&entry.path);
-        let space_name = entry.name.clone();
+        let space_name = entry.name;
         let app_handle = app.clone();
         let request_for_task = request_id.clone();
-        let query_for_task = query.clone();
-        let history_for_task = history;
+        let mut asks = state.lock(&state.asks)?;
         let handle = tauri::async_runtime::spawn(async move {
             let emit = |event: &str, data: serde_json::Value| {
                 let _ = app_handle.emit(
@@ -774,35 +789,50 @@ fn ask_start(
                     },
                 );
             };
-            let sources =
-                local_ai::gather_local_sources(&root, &space_id, &space_name, &query_for_task);
-            let total_hits = sources.len();
-            emit(
-                "sources",
-                serde_json::json!({
-                    "sources": sources,
-                    "totalHits": total_hits,
-                    "query": query_for_task,
-                }),
-            );
-            let prompt = local_ai::build_ask_prompt(
-                &space_name,
-                &query_for_task,
-                &history_for_task,
-                &sources,
-            );
-            let result = local_ai::run_headless(&config_dir, &prompt, |text| {
-                emit("delta", serde_json::json!({ "text": text }));
-            })
+            let result: IpcResult<usize> = async {
+                // A slow disk scan must not block cancellation. Dropping this
+                // await prevents a stopped request from reaching the model.
+                let (sources, prompt, query) =
+                    tokio::task::spawn_blocking(move || -> IpcResult<_> {
+                        let sources = ask::gather_local_sources(
+                            &root,
+                            &space_id,
+                            &space_name,
+                            &query,
+                            &scope,
+                        )?;
+                        let prompt =
+                            ask::build_ask_prompt(&space_name, &query, &history, &sources, &scope);
+                        Ok((sources, prompt, query))
+                    })
+                    .await
+                    .map_err(|_| IpcError::internal("读取问答资料失败，请重试"))??;
+                let total_hits = sources.len();
+                emit(
+                    "sources",
+                    serde_json::json!({
+                        "sources": sources,
+                        "totalHits": total_hits,
+                        "query": query,
+                    }),
+                );
+                generator
+                    .run(&prompt, |text| {
+                        emit("delta", serde_json::json!({ "text": text }));
+                    })
+                    .await
+                    .map_err(IpcError::internal)?;
+                Ok(total_hits)
+            }
             .await;
             match result {
-                Ok(_) => emit(
+                Ok(total_hits) => emit(
                     "done",
                     serde_json::json!({ "llmDisabled": false, "totalHits": total_hits }),
                 ),
-                Err(message) => emit(
+                Err(err) => emit(
                     "error",
-                    serde_json::json!({ "code": "LOCAL_AI_ERROR", "message": message }),
+                    serde_json::json!({ "code": err.code, "message": err.message }),
                 ),
             }
             {
@@ -813,7 +843,6 @@ fn ask_start(
                 asks.remove(&request_for_task);
             }
         });
-        let mut asks = state.lock(&state.asks)?;
         if let Some(previous) = asks.remove(&request_id) {
             previous.abort();
         }
@@ -821,6 +850,7 @@ fn ask_start(
         return Ok(());
     }
 
+    scope.check_memory()?;
     let pat = state.current_pat().ok_or_else(unauthenticated)?;
     let entry = state.space_entry(&space_id)?;
     let root = PathBuf::from(&entry.path);
@@ -913,8 +943,7 @@ fn ai_action_start(
             conflict_path: None,
         });
     }
-    let config_dir = state.config_dir.clone();
-    if local_ai::is_available(&config_dir) {
+    if let Some(generator) = ai_models::generator(&state, None)? {
         let prompt = local_ai::build_ai_action_prompt(
             &action,
             &selection,
@@ -935,10 +964,11 @@ fn ai_action_start(
                     },
                 );
             };
-            let result = local_ai::run_headless(&config_dir, &prompt, |text| {
-                emit("delta", serde_json::json!({ "text": text }));
-            })
-            .await;
+            let result = generator
+                .run(&prompt, |text| {
+                    emit("delta", serde_json::json!({ "text": text }));
+                })
+                .await;
             match result {
                 Ok(_) => emit("done", serde_json::json!({ "llmDisabled": false })),
                 Err(message) => emit(
@@ -1066,6 +1096,58 @@ fn organize_sources(root: &Path, paths: &[String]) -> IpcResult<Vec<local_ai::Or
 }
 
 #[tauri::command]
+fn ai_organize_source_path(
+    state: State<'_, AppState>,
+    space_id: String,
+    page_id: String,
+) -> IpcResult<Option<String>> {
+    let root = state.space_root(&space_id)?;
+    resolve_organize_source(&root, &page_id)
+}
+
+fn resolve_organize_source(root: &Path, page_id: &str) -> IpcResult<Option<String>> {
+    // Only use existing mappings. Rebuilding the index here could assign a
+    // deleted page's path-derived ID to an unrelated replacement.
+    let ids = zheye_core::pages::load_page_ids(root)?;
+    let mut paths = ids.into_iter().filter(|(_, id)| id == page_id);
+    let Some((path, _)) = paths.next() else {
+        return Ok(None);
+    };
+    if paths.next().is_some() || vault::page_abs_path(root, &path).is_err() {
+        return Ok(None);
+    }
+    Ok(Some(path))
+}
+
+#[test]
+fn organize_source_follows_rename_and_rejects_missing_or_ambiguous_ids() {
+    use std::fs;
+    use zheye_core::pages;
+
+    let root = std::env::temp_dir().join(format!("zheye-organize-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(root.join(".tome")).unwrap();
+    fs::write(root.join("原稿.md"), "# 原稿").unwrap();
+    let id = pages::ensure_page_id(&root, "测试", "原稿.md").unwrap();
+    fs::rename(root.join("原稿.md"), root.join("核对稿.md")).unwrap();
+    pages::rename_paths(&root, "原稿.md", "核对稿.md", false).unwrap();
+    fs::write(root.join("原稿.md"), "# 新文档").unwrap();
+    assert_eq!(
+        resolve_organize_source(&root, &id).unwrap().as_deref(),
+        Some("核对稿.md")
+    );
+    fs::remove_file(root.join("核对稿.md")).unwrap();
+    assert_eq!(resolve_organize_source(&root, &id).unwrap(), None);
+    fs::write(
+        root.join(".tome/pages.json"),
+        serde_json::json!({"pages": {"原稿.md": id, "核对稿.md": id}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(resolve_organize_source(&root, &id).unwrap(), None);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn ai_organize_start(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1074,7 +1156,8 @@ fn ai_organize_start(
     paths: Vec<String>,
     instruction: String,
     mode: String,
-) -> IpcResult<()> {
+    report: Option<ask::ReportScope>,
+) -> IpcResult<Vec<local_ai::OrganizeSnapshot>> {
     let instruction = instruction.trim().to_string();
     if instruction.is_empty() {
         return Err(IpcError {
@@ -1088,12 +1171,26 @@ fn ai_organize_start(
     let entry = state.space_entry(&space_id)?;
     let root = PathBuf::from(&entry.path);
     let space_name = entry.name.clone();
-    let sources = organize_sources(&root, &paths)?;
-    let config_dir = state.config_dir.clone();
+    let generator =
+        ai_models::generator(&state, report.as_ref().map(|r| r.history_scope.as_str()))?;
+    if let Some(scope) = &report {
+        if generator.is_none() {
+            return Err(IpcError::internal("请切换到支持指定页面的模型后生成报告"));
+        }
+        scope.validate(&root, &paths)?;
+    }
+    let (selection, mut snapshots) =
+        local_ai::build_organize_selection(&organize_sources(&root, &paths)?);
+    for (index, snapshot) in snapshots.iter_mut().enumerate() {
+        snapshot.page_id = match &report {
+            Some(scope) => Some(scope.page_ids[index].clone()),
+            None => zheye_core::pages::ensure_page_id(&root, &space_id, &snapshot.path).ok(),
+        };
+    }
     let app_handle = app.clone();
     let request_for_task = request_id.clone();
-    if local_ai::is_available(&config_dir) {
-        let prompt = local_ai::build_organize_prompt(&space_name, &instruction, &sources, mode);
+    if let Some(generator) = generator {
+        let prompt = local_ai::build_organize_prompt(&space_name, &instruction, &selection, mode);
         let handle = tauri::async_runtime::spawn(async move {
             let emit = |event: &str, data: serde_json::Value| {
                 let _ = app_handle.emit(
@@ -1105,10 +1202,11 @@ fn ai_organize_start(
                     },
                 );
             };
-            let result = local_ai::run_headless(&config_dir, &prompt, |text| {
-                emit("delta", serde_json::json!({ "text": text }));
-            })
-            .await;
+            let result = generator
+                .run(&prompt, |text| {
+                    emit("delta", serde_json::json!({ "text": text }));
+                })
+                .await;
             match result {
                 Ok(_) => emit("done", serde_json::json!({ "llmDisabled": false })),
                 Err(message) => emit(
@@ -1129,11 +1227,10 @@ fn ai_organize_start(
             previous.abort();
         }
         actions.insert(request_id, handle);
-        return Ok(());
+        return Ok(snapshots);
     }
 
     let pat = state.current_pat().ok_or_else(unauthenticated)?;
-    let selection = local_ai::build_organize_selection(&sources);
     let remote_instruction = local_ai::build_organize_remote_instruction(&instruction, mode);
     let client = MemoryClient::new(memory::default_memory_base(), pat).map_err(IpcError::from)?;
     let handle = tauri::async_runtime::spawn(async move {
@@ -1190,7 +1287,7 @@ fn ai_organize_start(
         previous.abort();
     }
     actions.insert(request_id, handle);
-    Ok(())
+    Ok(snapshots)
 }
 
 #[tauri::command]
@@ -1405,13 +1502,16 @@ fn history_list(
 }
 
 #[tauri::command]
-fn vault_page_links(
+async fn vault_page_links(
     state: State<'_, AppState>,
     space_id: String,
     path: String,
 ) -> IpcResult<PageLinks> {
     let root = state.space_root(&space_id)?;
-    Ok(links::page_links(&root, &path)?)
+    tokio::task::spawn_blocking(move || links::page_links(&root, &path))
+        .await
+        .map_err(|_| IpcError::internal("读取页面关联失败"))?
+        .map_err(IpcError::from)
 }
 
 #[tauri::command]
@@ -2106,6 +2206,7 @@ async fn sync_page(
     result
 }
 
+#[cfg(unix)]
 fn agent_rpc_error_from_core(err: ZheyeError) -> RpcErrorBody {
     match err {
         ZheyeError::NotFound(message) => RpcErrorBody {
@@ -2143,6 +2244,7 @@ fn agent_rpc_error_from_core(err: ZheyeError) -> RpcErrorBody {
     }
 }
 
+#[cfg(unix)]
 fn agent_registry(app: &AppHandle) -> std::result::Result<SpaceRegistry, RpcErrorBody> {
     let state = app.state::<AppState>();
     state
@@ -2156,6 +2258,7 @@ fn agent_registry(app: &AppHandle) -> std::result::Result<SpaceRegistry, RpcErro
         })
 }
 
+#[cfg(unix)]
 fn agent_resolve_space(
     app: &AppHandle,
     params: &serde_json::Value,
@@ -2176,6 +2279,7 @@ fn agent_resolve_space(
     Ok((entry, root))
 }
 
+#[cfg(unix)]
 fn agent_handle_local(
     app: &AppHandle,
     method: &str,
@@ -2252,6 +2356,7 @@ fn agent_handle_local(
     }
 }
 
+#[cfg(unix)]
 async fn agent_forward(
     app: &AppHandle,
     method: &str,
@@ -2297,6 +2402,7 @@ async fn agent_forward(
     }
 }
 
+#[cfg(unix)]
 async fn agent_dispatch(
     app: &AppHandle,
     method: &str,
@@ -2375,6 +2481,7 @@ async fn agent_dispatch(
     }
 }
 
+#[cfg(unix)]
 async fn agent_write_rpc_line<W: AsyncWrite + Unpin>(
     writer: &mut W,
     response: &RpcResponse,
@@ -2546,6 +2653,7 @@ pub fn run() {
                 watchers: Mutex::new(HashMap::new()),
                 style_watcher: Mutex::new(None),
                 pat: Mutex::new(auth_store::load_pat()),
+                model_store: ai_models::ModelStore::default(),
                 asks: Mutex::new(HashMap::new()),
                 ai_actions: Mutex::new(HashMap::new()),
                 agent_pending: Mutex::new(HashMap::new()),
@@ -2633,13 +2741,18 @@ pub fn run() {
             auth_logout,
             space_bank_id,
             space_ensure_bank,
-            local_ai_status,
+            ai_models::local_ai_status,
+            ai_models::ai_model_config,
+            ai_models::ai_list_models,
+            ai_models::ai_test_model,
+            ai_models::ai_save_model,
             ask_start,
             ask_cancel,
             ai_action_start,
             ai_action_cancel,
             ai_organize_start,
             ai_organize_cancel,
+            ai_organize_source_path,
             agent_ipc_respond,
             sync_state,
             sync_preview,
@@ -2698,6 +2811,9 @@ pub fn run() {
         .expect("error while building 折页");
     #[cfg(target_os = "macos")]
     let mut titlebar_observer = None;
+    #[cfg(not(unix))]
+    app.run(|_, _| {});
+    #[cfg(unix)]
     app.run(move |app_handle, event| match event {
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Ready => {

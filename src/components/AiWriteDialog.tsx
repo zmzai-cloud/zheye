@@ -6,7 +6,7 @@ import {
 import { getEditorSelection } from "../lib/editorBridge";
 import { isMacPlatform } from "../lib/shortcuts";
 import type { AiWriteAction } from "../lib/types";
-import { useAppStore, type AiWriteState } from "../store/app";
+import { canUseAi, useAppStore, type AiWriteState } from "../store/app";
 import { AiChannel, AiProgress } from "./AiStatus";
 
 const actions = [
@@ -56,14 +56,10 @@ function WritePopover({ state }: { state: AiWriteState }) {
     origin.current?.focus({ preventScroll: true });
   };
   const apply = useAppStore((s) => s.applyAiWrite);
-  const local = useAppStore((s) => s.localAi);
-  const loggedIn = useAppStore((s) => s.auth?.loggedIn);
-  const login = useAppStore((s) => s.login);
-  const authBusy = useAppStore((s) => s.authBusy);
   const dialog = useRef<HTMLDivElement>(null);
   const [copied, setCopied] = useState(false);
   const [configuring, setConfiguring] = useState(false);
-  const connected = local?.available || loggedIn;
+  const connected = useAppStore(canUseAi);
   const streaming = state.status === "streaming";
   const done = state.status === "done";
   const editing = state.status === "editing";
@@ -182,9 +178,7 @@ function WritePopover({ state }: { state: AiWriteState }) {
           )}
           <strong>{choosing ? "AI 写作" : action.label}</strong>
           <span>{done ? "预览" : "已选 " + Array.from(state.selection).length + " 字"}</span>
-          <span className="ai-write-model" title={local?.available ? local.model ?? "默认模型" : local?.reason ?? undefined}>
-            {local?.available ? "本地 Code" : loggedIn ? "远程 Memory" : ""}
-          </span>
+          <AiChannel compact busy={streaming} />
           <button className="icon-btn" title={streaming ? "停止并关闭" : "关闭 (Esc)"} aria-label="关闭 AI 写作" onClick={close}>
             <X size={15} />
           </button>
@@ -192,10 +186,7 @@ function WritePopover({ state }: { state: AiWriteState }) {
         <div className="ai-write-selection">{state.selection}</div>
         {!connected && (
           <div className="ai-write-connect">
-            <AiChannel />
-            {local && <button className="ghost-btn" disabled={authBusy} onClick={() => void login()}>
-              {authBusy ? "正在等待登录…" : "登录使用远程 Memory"}
-            </button>}
+            点上方「选择模型」连接 AI。自定义和本地模型无需登录。
           </div>
         )}
         {choosing && (

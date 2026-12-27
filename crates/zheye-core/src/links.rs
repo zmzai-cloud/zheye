@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::Result;
 use crate::vault::{self, normalize_rel};
 
+mod related;
+pub use related::RelatedPage;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Backlink {
@@ -21,6 +24,8 @@ pub struct PageLinks {
     pub backlinks: Vec<Backlink>,
     pub tags: Vec<String>,
     pub outgoing: Vec<String>,
+    #[serde(default)]
+    pub related: Vec<RelatedPage>,
 }
 
 fn normalize_target(inner: &str) -> String {
@@ -216,6 +221,13 @@ fn resolve_target(
     if raw.is_empty() {
         return None;
     }
+    // Pasted links use the full space-relative Markdown path. Prefer that
+    // exact file over a similarly named file in the referring folder.
+    if crate::util::is_markdown_name(&raw) {
+        if let Some(found) = paths.get(&raw) {
+            return Some(found.clone());
+        }
+    }
     let raw_no_ext = raw
         .strip_suffix(".markdown")
         .or_else(|| raw.strip_suffix(".md"))
@@ -312,15 +324,34 @@ pub fn page_links(root: &Path, rel: &str) -> Result<PageLinks> {
         }
     }
     let mut backlinks = Vec::new();
+    let mut recommendations = page.and_then(|page| related::Ranker::new(page, &outgoing));
     for source in &pages {
         if source.path == norm {
             continue;
         }
-        let points_here = source.outgoing_targets.iter().any(|target| {
-            resolve_target(target, &source.path, &paths, &basenames)
-                .is_some_and(|resolved| resolved == norm)
-        });
+        let mut shared_target = None;
+        let mut points_here = false;
+        for resolved in source
+            .outgoing_targets
+            .iter()
+            .filter_map(|target| resolve_target(target, &source.path, &paths, &basenames))
+        {
+            if resolved == norm {
+                points_here = true;
+                break;
+            }
+            if shared_target.is_none()
+                && recommendations
+                    .as_ref()
+                    .is_some_and(|r| r.links_to(&resolved))
+            {
+                shared_target = Some(resolved);
+            }
+        }
         if !points_here {
+            if let Some(ranker) = recommendations.as_mut() {
+                ranker.consider(source, shared_target);
+            }
             continue;
         }
         if let Some((snippet, link_text)) = backlink_snippet(&source.content, &norm) {
@@ -332,10 +363,14 @@ pub fn page_links(root: &Path, rel: &str) -> Result<PageLinks> {
             });
         }
     }
+    let related = recommendations
+        .map(related::Ranker::finish)
+        .unwrap_or_default();
     Ok(PageLinks {
         backlinks,
         tags: page.map(|page| page.tags.clone()).unwrap_or_default(),
         outgoing,
+        related,
     })
 }
 

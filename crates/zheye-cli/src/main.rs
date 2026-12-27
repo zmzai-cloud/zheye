@@ -1,16 +1,19 @@
-//! `tome` CLI + MCP stdio server. Business logic reuses `zheye-core`; when the
-//! desktop app is running, commands go through `~/.tome/ipc.sock` so reads see
-//! unsaved editor content and writes join the editor's undo stack.
+//! `zheye` CLI + MCP stdio server. Unix clients use the running desktop editor
+//! over the local socket so reads include unsaved changes and writes join the
+//! undo stack. Other platforms use file mode.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 #[cfg(unix)]
 use tokio::net::UnixStream;
-use zheye_core::agent_ipc::{self, RpcErrorBody, RpcRequest, RpcResponse};
+#[cfg(unix)]
+use zheye_core::agent_ipc::RpcRequest;
+use zheye_core::agent_ipc::{self, RpcErrorBody, RpcResponse};
 use zheye_core::error::ZheyeError;
 use zheye_core::memory::{self, MemoryClient};
 use zheye_core::search::SearchIndex;
@@ -557,7 +560,7 @@ async fn cmd_list(args: &[String]) -> Result<(), CliError> {
 async fn cmd_search(args: &[String]) -> Result<(), CliError> {
     let opts = parse_opts(args, &["space", "limit"], &["json"])?;
     if opts.positionals.is_empty() {
-        return Err(CliError::new("用法：tome search <query>"));
+        return Err(CliError::new("用法：zheye search <query>"));
     }
     let query = opts.positionals.join(" ");
     let config = config_dir()?;
@@ -593,7 +596,7 @@ async fn cmd_search(args: &[String]) -> Result<(), CliError> {
 async fn cmd_read(args: &[String]) -> Result<(), CliError> {
     let opts = parse_opts(args, &["space"], &["json"])?;
     let Some(path) = opts.positionals.first() else {
-        return Err(CliError::new("用法：tome read <path>"));
+        return Err(CliError::new("用法：zheye read <path>"));
     };
     let config = config_dir()?;
     let mut params = json!({ "path": path });
@@ -620,7 +623,7 @@ async fn cmd_write(args: &[String]) -> Result<(), CliError> {
     )?;
     let Some(path) = opts.positionals.first() else {
         return Err(CliError::new(
-            "用法：tome write <path> (--content TEXT | --stdin)",
+            "用法：zheye write <path> (--content TEXT | --stdin)",
         ));
     };
     let content = if opts.flag("stdin") {
@@ -663,7 +666,7 @@ async fn cmd_write(args: &[String]) -> Result<(), CliError> {
 async fn cmd_ask(args: &[String]) -> Result<(), CliError> {
     let opts = parse_opts(args, &["bank", "space"], &["json"])?;
     if opts.positionals.is_empty() {
-        return Err(CliError::new("用法：tome ask <question>"));
+        return Err(CliError::new("用法：zheye ask <question>"));
     }
     let question = opts.positionals.join(" ");
     let config = config_dir()?;
@@ -678,7 +681,7 @@ async fn cmd_ask(args: &[String]) -> Result<(), CliError> {
 
 fn print_help() {
     println!(
-        "zheye {VERSION} — 折页 CLI / MCP\n\n用法：\n  zheye mcp                                    stdio MCP 服务器\n  zheye list [--space ID] [--json]\n  zheye search <query> [--space ID] [--limit N] [--json]\n  zheye read <path> [--space ID] [--json]\n  zheye write <path> (--content TEXT | --stdin) [--append] [--expected-hash HASH] [--space ID] [--json]\n  zheye ask <question> [--bank ID] [--space ID] [--json]\n\nGUI 打开时通过 ~/.tome/ipc.sock 连接应用内编辑器；关闭时回退直接读写磁盘。"
+        "zheye {VERSION} — 折页 CLI / MCP\n\n用法：\n  zheye mcp                                    stdio MCP 服务器\n  zheye list [--space ID] [--json]\n  zheye search <query> [--space ID] [--limit N] [--json]\n  zheye read <path> [--space ID] [--json]\n  zheye write <path> (--content TEXT | --stdin) [--append] [--expected-hash HASH] [--space ID] [--json]\n  zheye ask <question> [--bank ID] [--space ID] [--json]\n\nmacOS 版在桌面应用运行时连接编辑器，关闭后直接读写文件。Windows 版使用文件模式。"
     );
 }
 
@@ -918,7 +921,7 @@ async fn run(args: Vec<String>) -> Result<(), CliError> {
         "write" => cmd_write(rest).await,
         "ask" => cmd_ask(rest).await,
         other => Err(CliError::new(format!(
-            "未知命令：{other}\n运行 tome --help 查看用法"
+            "未知命令：{other}\n运行 zheye --help 查看用法"
         ))),
     }
 }

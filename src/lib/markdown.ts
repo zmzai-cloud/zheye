@@ -1,3 +1,9 @@
+// Use an exact path, including the extension, so names shared by different
+// folders never create a link to the wrong note. Wiki syntax has no escaping.
+export function pageWikiLink(path: string) {
+  return /[\[\]#|\x60\\\p{Cc}]/u.test(path) || path.trim() !== path ? null : "[[" + path + "]]";
+}
+
 const FRONTMATTER_RE = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/;
 
 export interface SplitMarkdown {

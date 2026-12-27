@@ -1,4 +1,3 @@
-import { exportToSvg, getNonDeletedElements, restoreElements } from "@excalidraw/excalidraw";
 import type { BinaryFiles } from "@excalidraw/excalidraw/types";
 import { parseWhiteboardSvg } from "../lib/whiteboard";
 
@@ -10,9 +9,10 @@ export async function boardPreview(url: string, dark: boolean) {
     const bytes = Uint8Array.from(atob(url.slice(url.indexOf(",") + 1)), ch => ch.charCodeAt(0));
     const scene = parseWhiteboardSvg(new TextDecoder().decode(bytes));
     if (!scene.elements.length) return url;
-    const elements = restoreElements(scene.elements as unknown as Parameters<typeof restoreElements>[0], null);
     const files = scene.files as BinaryFiles | undefined;
     if (files && Object.values(files).some(file => !file.dataURL?.startsWith("data:image/"))) return url;
+    const { exportToSvg, getNonDeletedElements, restoreElements } = await import("@excalidraw/excalidraw");
+    const elements = restoreElements(scene.elements as unknown as Parameters<typeof restoreElements>[0], null);
     const svg = await exportToSvg({
       elements: getNonDeletedElements(elements),
       files: files ?? null,

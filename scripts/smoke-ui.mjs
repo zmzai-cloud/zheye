@@ -2005,9 +2005,10 @@ await tour.close();
   v020.on("console", (msg) => { if (msg.type() === "error") errors.push("v020: " + msg.text()); });
   const fixtures = mkdtempSync(join(tmpdir(), "zheye-smoke-"));
   try {
+    const condition = "如果联调通过，周五可以灰度。";
     writeFileSync(
       join(fixtures, "导入测试.md"),
-      "---\ntags: [测试]\ntitle: 导入测试\n---\n# 导入测试\n\n这是导入正文。\n\n- 要点一\n- 要点二\n",
+      `---\ntags: [测试]\ntitle: 导入测试\n---\n# 导入测试\n\n${condition}\n\n这是导入正文。\n\n- 要点一\n- 要点二\n`,
     );
     writeFileSync(join(fixtures, "快速记录.txt"), "第一段纯文本。\n\n第二段纯文本。\n");
     writeFileSync(join(fixtures, "坏文件.pdf"), "%PDF-1.4\nnot-a-real-pdf\n");
@@ -2127,15 +2128,31 @@ await tour.close();
       return Array.from(probe.querySelectorAll("button"), (b) => b.title);
     });
     if (citationProbe.join(",") !== "目录/a.md,另一目录/a.md") throw Error("Citation boundaries incorrect");
-    const verifySource = async (trigger, path) => {
+    const returnToPreview = async (trigger) => {
+      await v020.locator(".organize-return").click();
+      await trigger.and(v020.locator(":focus")).waitFor();
+      if (await v020.locator(".organize-title-input").inputValue() !== "整理结果测试") throw Error("Lost preview title");
+      if (await v020.evaluate(() => CSS.highlights.has("zheye-citation"))) throw Error("Stale citation highlight on return");
+    };
+    const verifySource = async (trigger, path, expectedParagraph) => {
       await trigger.click();
       await v020.locator(".organize-return").waitFor();
       const current = await v020.evaluate(async () => (await import("/src/store/app.ts")).useAppStore.getState().page?.path);
       if (current !== path) throw Error("Wrong source: " + current);
-      await v020.locator(".organize-return").click();
-      if (await v020.locator(".organize-title-input").inputValue() !== "整理结果测试") throw Error("Lost preview title");
+      if (expectedParagraph) {
+        await v020.waitForFunction((text) => {
+          const highlight = CSS.highlights.get("zheye-citation");
+          if (highlight?.size !== 1) return false;
+          const [range] = highlight;
+          return range.toString() === text && document.querySelector(".tome-prose").contains(range.startContainer);
+        }, expectedParagraph);
+      } else if (await v020.evaluate(() => CSS.highlights.has("zheye-citation"))) {
+        throw Error("Page-only chip unexpectedly highlighted a paragraph");
+      }
+      await returnToPreview(trigger);
     };
-    await verifySource(v020.locator(".organize-doc-preview .organize-citation").first(), "导入测试.md");
+    const firstCitation = '.organize-citation[data-source-index="0"][data-paragraph="1"]';
+    await verifySource(v020.locator(".organize-doc-preview").locator(firstCitation), "导入测试.md", condition);
     await verifySource(v020.locator(".organize-source-chip").nth(1), "快速记录.md");
     await v020.locator(".organize-instruction").fill("没有提交的新要求");
     if (await v020.locator(".organize-doc-preview h1").innerText() !== "整理结果测试") throw Error("Stale document H1");
@@ -2152,14 +2169,33 @@ await tour.close();
         return save(path, html);
       };
     });
-    await verifySource(v020.locator(".organize-html-preview").locator(".organize-citation").first(), "导入测试.md");
+    const htmlCitation = v020.locator(".organize-html-preview").locator(firstCitation);
+    await verifySource(htmlCitation, "导入测试.md", condition);
+    // Reuse the original preview after editing the open source. Neither a duplicate
+    // nor a changed paragraph at the old ordinal should claim to be the evidence.
+    const verifyFallback = async (body, reason) => {
+      await v020.evaluate(async (text) => {
+        const { applyAgentWrite } = await import("/src/lib/editorBridge.ts");
+        const { useAppStore } = await import("/src/store/app.ts");
+        if (!applyAgentWrite(`# 导入测试\n\n${text}\n`, "overwrite")) throw Error("Failed to edit citation fixture");
+        await useAppStore.getState().flushSave();
+      }, body);
+      await htmlCitation.click();
+      await v020.locator(".organize-source-note", { hasText: reason }).waitFor();
+      if (await v020.evaluate(() => CSS.highlights.has("zheye-citation"))) throw Error("False paragraph match: " + reason);
+      await returnToPreview(htmlCitation);
+    };
+    await verifyFallback(`${condition}\n\n${condition}`, "多处");
+    await verifyFallback("周五正式上线。", "已改动");
+    results.organizeParagraphCitations = true;
     if (await v020.evaluate(() => window.organizeCalls) !== 1) throw Error("Source navigation regenerated result");
     await v020.screenshot({ path: `${outDir}v020-ai-organize.png` });
     await v020.locator(".organize-export").click();
     await waitToast("已导出 HTML");
     const exported = await v020.evaluate(() => window.exportedHtml);
     if (!exported || exported.length < 500 || !exported.includes("<h1>整理结果测试</h1>") ||
-        !exported.includes("tome-export") || exported.includes("organize-citation")) {
+        !exported.includes("tome-export") || exported.includes("organize-citation") ||
+        !exported.includes("[1]") || exported.includes("[1:1]")) {
       throw Error("Standalone HTML must include the edited H1 without preview controls");
     }
     if (!(await v020.locator(".toast").last().innerText()).includes("整理结果测试.html")) {
@@ -2197,6 +2233,9 @@ await tour.close();
     });
     if (savedMeta.content.includes("没有提交的新要求") || !savedMeta.content.includes("要求：帮我整理一下")) {
       throw Error("Organized page recorded the wrong instruction");
+    }
+    if (savedMeta.content.includes("[1:1]") || !savedMeta.content.split("## 来源")[0].includes("[1]")) {
+      throw Error("Saved Markdown must retain readable page citations");
     }
     if (!savedMeta.path.includes("整理结果测试") || !savedMeta.content.startsWith("---\nai-organized: true\n") || savedMeta.selection !== 0) {
       throw Error("Saved organized metadata unexpected: " + JSON.stringify({ path: savedMeta.path, selection: savedMeta.selection }));

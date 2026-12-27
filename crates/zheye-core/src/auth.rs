@@ -12,11 +12,15 @@ use crate::memory::response_error;
 
 const CALLBACK_TIMEOUT_SECS: u64 = 240;
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginResult {
     pub display_name: Option<String>,
+    #[serde(skip)]
     pub token: String,
+    /// Desktop SSO cookie value used by Relay. Memory accepts a separate PAT.
+    #[serde(skip)]
+    pub session: String,
     pub prefix: String,
     pub token_id: String,
     pub name: String,
@@ -101,6 +105,7 @@ where
 
     let http = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(CALLBACK_TIMEOUT_SECS);
     let code = loop {
@@ -179,7 +184,11 @@ where
                 .split(';')
                 .next()
                 .and_then(|kv| kv.strip_prefix("muzhi_session="))
-                .filter(|v| !v.is_empty())
+                .filter(|v| {
+                    !v.is_empty()
+                        && v.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+                })
                 .map(str::to_string)
         })
         .ok_or_else(|| ZheyeError::Http {
@@ -210,6 +219,7 @@ where
     }
     Ok(LoginResult {
         display_name: account_name(&http, auth, &session).await,
+        session,
         token,
         prefix: value
             .get("prefix")
@@ -366,6 +376,10 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(result.token, "zmk_abc123");
+        assert_eq!(result.session, "sess123");
+        let public = serde_json::to_value(&result).unwrap();
+        assert!(public.get("session").is_none());
+        assert!(public.get("token").is_none());
         assert_eq!(result.prefix, "zmk_abc");
         assert_eq!(result.token_id, "tok_1");
         assert_eq!(result.display_name.as_deref(), Some("青禾"));

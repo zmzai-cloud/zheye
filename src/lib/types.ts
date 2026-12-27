@@ -144,6 +144,13 @@ export interface AiActionStreamPayload {
   data: Record<string, unknown>;
 }
 
+/** Only the complete paragraphs labelled in this request's model context. */
+export interface OrganizeSourceSnapshot {
+  path: string;
+  pageId: string | null;
+  paragraphs: string[];
+}
+
 export interface AgentRequestPayload {
   requestId: string;
   method: string;
@@ -298,10 +305,19 @@ export interface Backlink {
   linkText: string;
 }
 
+export interface RelatedPage {
+  path: string;
+  title: string;
+  sharedTag: string | null;
+  sharedTarget: string | null;
+  titleMatch: boolean;
+}
+
 export interface PageLinks {
   backlinks: Backlink[];
   tags: string[];
   outgoing: string[];
+  related: RelatedPage[];
 }
 
 export interface Bootstrap {
@@ -382,16 +398,42 @@ export type PageWidth = "narrow" | "standard" | "wide" | "full";
 
 export interface AuthStatus {
   displayName?: string | null;
+  modelSession?: boolean;
   loggedIn: boolean;
   prefix: string | null;
   memoryBase: string;
 }
 
+export type AiModelKind = "auto" | "account" | "custom" | "ollama" | "lmstudio";
+
+export interface AiModelProfile {
+  baseUrl: string;
+  model: string;
+  hasKey: boolean;
+}
+
+export interface AiModelConfig {
+  kind: AiModelKind;
+  accountModel: string;
+  custom: AiModelProfile;
+  ollama: AiModelProfile;
+  lmstudio: AiModelProfile;
+}
+
 export interface LocalAiStatus {
+  kind?: AiModelKind;
+  historyScope?: string;
   available: boolean;
   provider: string | null;
   model: string | null;
   reason: string | null;
+}
+
+/** A snapshot at send time. "current" always carries the actual page path. */
+export interface AskScope {
+  kind: "space" | "current" | "selected";
+  paths: string[];
+  compare: boolean;
 }
 
 export interface AskSource {
@@ -405,6 +447,9 @@ export interface AskSource {
   link: string;
   documentId: string | null;
   path?: string;
+  pageId?: string | null;
+  paragraphs?: string[];
+  truncated?: boolean;
 }
 
 export interface AskHistoryTurn {

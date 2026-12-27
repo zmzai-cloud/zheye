@@ -29,6 +29,7 @@ import { LANGUAGES, useT } from "../lib/i18n";
 import type { CardInfo, DiffLine, PageWidth, SpaceTheme } from "../lib/types";
 import { useAppStore } from "../store/app";
 import { SpaceIcon } from "./Sidebar";
+import { AiModelSettings } from "./AiModelSettings";
 import { SyncManager } from "./SyncManager";
 import { CardCover } from "./CardEmbed";
 import { Select } from "./Select";
@@ -497,7 +498,7 @@ const PAPERS: Array<{ value: "snow" | "ivory" | "sepia" | "sage" | "slate"; labe
 
 export function SettingsDialog() {
   const open = useAppStore((s) => s.settingsOpen);
-  const sync = useAppStore((s) => s.settingsPage === "sync");
+  const page = useAppStore((s) => s.settingsPage);
   const prefs = useAppStore((s) => s.prefs);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
   const updateAppearance = useAppStore((s) => s.updateAppearance);
@@ -578,6 +579,7 @@ export function SettingsDialog() {
 
   if (!open) return null;
 
+  const title = t(page === "ai" ? "AI 与模型" : page === "sync" ? "同步管理" : "外观与设置");
   const setPageWidth = (value: PageWidth) => {
     useAppStore.setState({ pageWidth: value });
     updateAppearance({ pageWidth: value });
@@ -603,14 +605,26 @@ export function SettingsDialog() {
         if (event.target === event.currentTarget) setSettingsOpen(false);
       }}
     >
-      <div className="modal-card m3-modal settings-modal" role="dialog" aria-modal="true" aria-label={sync ? t("同步管理") : t("外观与设置")}>
+      <div className="modal-card m3-modal settings-modal" role="dialog" aria-modal="true" aria-label={title}>
         <header className="m3-modal-head">
           <div className="m3-modal-title">
-            <h3>{sync ? t("同步管理") : t("外观与设置")}</h3>
-            <button className="settings-switch" onClick={() => setSettingsOpen(true, sync ? "appearance" : "sync")}>
-              {sync ? t("外观与设置") : t("同步管理")}
-            </button>
-            {!sync && (
+            <h3>{title}</h3>
+            {page !== "appearance" && (
+              <button type="button" className="settings-switch" onClick={() => setSettingsOpen(true)}>
+                {t("外观与设置")}
+              </button>
+            )}
+            {page !== "sync" && activeSpace && (
+              <button type="button" className="settings-switch" onClick={() => setSettingsOpen(true, "sync")}>
+                {t("同步管理")}
+              </button>
+            )}
+            {page !== "ai" && (
+              <button type="button" className="settings-switch" data-settings-page="ai" onClick={() => setSettingsOpen(true, "ai")}>
+                {t("AI 与模型")}
+              </button>
+            )}
+            {page === "appearance" && (
               <button type="button" className="settings-switch" onClick={() => void useAppStore.getState().replayGuide()}>
                 <Compass size={14} />{t("重新开始新手引导")}
               </button>
@@ -625,7 +639,7 @@ export function SettingsDialog() {
             <X size={16} />
           </button>
         </header>
-        {sync && activeSpace ? <SyncManager key={activeSpace.id} space={activeSpace} /> : (
+        {page === "ai" ? <AiModelSettings /> : page === "sync" && activeSpace ? <SyncManager key={activeSpace.id} space={activeSpace} /> : (
         <div className="settings-body">
           <section className="settings-section">
             <h4>{t("排版")}</h4>

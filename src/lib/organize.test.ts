@@ -4,10 +4,28 @@ import {
   buildOrganizedPageContent,
   ensureTitleHeading,
   normalizeOrganizedMarkdown,
+  pageCitations,
   titleFromMarkdown,
 } from "./organize";
 
 describe("organized Markdown helpers", () => {
+  it("publishes paragraph references as ordinary page numbers only in prose", () => {
+    const markdown = [
+      "# 纪要", "", "条件 [1:2][2:1]、**决定 [2:3]**。", "",
+      "- 待核对 [1:4]", "", "> 原文 [1:2]", "",
+      "[1] [3:1] [[1:2]] [1:2](https://example.org) `[1:2]` [1:2]", "",
+      "~~~md", "[1:2]", "~~~", "",
+      "| 条件 | 结果 |", "| --- | --- |", "| 联调 [1:2] | 灰度 [2:2] |",
+    ].join("\n");
+    expect(pageCitations(markdown, 2)).toBe([
+      "# 纪要", "", "条件 [1][2]、**决定 [2]**。", "",
+      "- 待核对 [1]", "", "> 原文 [1]", "",
+      "[1] [3:1] [[1:2]] [1:2](https://example.org) `[1:2]` [1]", "",
+      "~~~md", "[1:2]", "~~~", "",
+      "| 条件 | 结果 |", "| --- | --- |", "| 联调 [1] | 灰度 [2] |",
+    ].join("\n"));
+  });
+
   it("unwraps model code fences, frontmatter and derives the title", () => {
     const raw = "```markdown\n---\ntitle: 无关\n---\n# Agent 权限管理：思路整理\n\n正文 [1]。\n```";
     expect(normalizeOrganizedMarkdown(raw)).toBe("# Agent 权限管理：思路整理\n\n正文 [1]。");

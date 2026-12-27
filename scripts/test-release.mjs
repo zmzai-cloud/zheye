@@ -1,0 +1,85 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+const { version } = JSON.parse(readFileSync("package.json", "utf8"));
+
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), "zheye-check-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dmg = join(dir, `Zheye-${version}-macOS-arm64.dmg`);
+  const exe = join(dir, `Zheye-${version}-Windows-x64-Setup.exe`);
+  const manifest = join(dir, "SHA256SUMS.txt");
+  // Minimal container markers for testing the checksum tool, never bundled.
+  writeFileSync(dmg, Buffer.concat([Buffer.from("koly"), Buffer.alloc(508)]));
+  const run = (command, failure, ...args) => {
+    const result = spawnSync(process.execPath, ["scripts/release.mjs", command, dir, ...args], { encoding: "utf8" });
+    assert.equal(result.status, failure ? 1 : 0, result.stderr);
+    if (failure) assert.match(result.stderr, failure);
+  };
+  return { run, dmg, exe, manifest, dir };
+}
+
+test("Windows evidence must match the tested commit, installer, app and preserved note", (t) => {
+  const { run, exe, dir } = fixture(t);
+  const sha = (value) => createHash("sha256").update(value).digest("hex");
+  const commit = "a".repeat(40);
+  const app = sha("installed");
+  const note = sha("original");
+  const evidence = {
+    status: "passed", stage: "uninstalled", target: "x86_64-pc-windows-msvc",
+    from: "0.3.1", to: version, commit, installerSha256: sha("MZ-test"),
+    buildSha256: app, noteSha256: note, afterUninstallSha256: note,
+    launches: [
+      { version: "0.3.1", openedAtMs: 100, installedSha256: sha("old") },
+      { version, openedAtMs: 200, installedSha256: app },
+    ],
+  };
+  writeFileSync(exe, "MZ-test");
+  const verify = (overrides, failure) => {
+    writeFileSync(join(dir, "zheye-windows-smoke.json"), JSON.stringify({ ...evidence, ...overrides }));
+    run("windows", failure, commit);
+  };
+  verify({});
+  verify({ commit: "b".repeat(40) }, /commit/);
+  verify({ status: "failed" }, /incomplete/);
+  verify({ buildSha256: sha("different") }, /application/);
+  verify({ afterUninstallSha256: sha("changed") }, /note/);
+  verify({ launches: [evidence.launches[0], { ...evidence.launches[1], openedAtMs: 100 }] }, /reopen/);
+  writeFileSync(exe, "MZ-repacked");
+  verify({}, /installer/);
+});
+
+test("checksums require a complete pair and preserve an existing manifest", (t) => {
+  const { run, exe, manifest } = fixture(t);
+  run("checksums", /ENOENT/);
+  writeFileSync(exe, "error page");
+  run("checksums", /Unexpected file format/);
+  writeFileSync(exe, "MZ-test");
+  run("checksums");
+  run("checksums", /EEXIST/);
+  run("verify");
+  writeFileSync(exe, "MZ-changed");
+  run("verify", /must match both/);
+  assert.equal(readFileSync(manifest, "utf8").trimEnd().split("\n").length, 2);
+});
+
+test("rejects wrong build hashes, truncated disks and unexpected manifest entries", (t) => {
+  const { run, exe, dmg, manifest } = fixture(t);
+  writeFileSync(exe, "MZ-test");
+  run("checksums");
+  const lines = readFileSync(manifest, "utf8").trimEnd().split("\n");
+  writeFileSync(exe + ".sha256", lines[1] + "\r\n");
+  run("verify");
+  writeFileSync(exe + ".sha256", lines[0]);
+  run("verify", /Windows build checksum mismatch/);
+  rmSync(exe + ".sha256");
+  writeFileSync(manifest, [...lines, lines[0]].join("\n"));
+  run("verify", /must match both/);
+  writeFileSync(dmg, "koly");
+  run("verify", /Truncated/);
+});

@@ -1,24 +1,31 @@
 import { AccountButton } from "./AccountButton";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ChatHistory } from "./ChatHistory";
+import { activeChat, emptyBook } from "../store/chatHistory";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   FilePlus2,
-  LockKeyhole,
+  FileText,
+  Plug,
   MessageSquareText,
   Plus,
   RotateCcw,
-  Send,
   Sparkles,
-  Square,
   X,
 } from "lucide-react";
 
+import { AskComposer } from "./AskComposer";
+import { openAnswerReport } from "../lib/report";
+import { AskAnswer, type OpenSource } from "./AskAnswer";
+import { ReviewBar, sourceReview, type SourceReview } from "./SourceReview";
+import { isAskPage } from "../lib/ask";
 import { AiChannel, AiProgress } from "./AiStatus";
 import { findRangeForText, flashRangeHighlight, scrollRangeIntoView } from "../lib/domSearch";
 import { pageDocumentId } from "../lib/docId";
 import { ipc } from "../lib/ipc";
-import type { AskSource, TreeNode } from "../lib/types";
-import { useAppStore, type AiTurn } from "../store/app";
+import { useT } from "../lib/i18n";
+import type { AskScope, TreeNode } from "../lib/types";
+import { canUseAi, useAppStore, type AiTurn } from "../store/app";
 
 function collectPagePaths(nodes: TreeNode[], out: string[] = []): string[] {
   for (const node of nodes) {
@@ -26,44 +33,6 @@ function collectPagePaths(nodes: TreeNode[], out: string[] = []): string[] {
     if (node.children?.length) collectPagePaths(node.children, out);
   }
   return out;
-}
-
-function renderAnswer(
-  content: string,
-  sources: AskSource[] | undefined,
-  onCite: (source: AskSource) => void,
-): ReactNode[] {
-  const parts: ReactNode[] = [];
-  const pattern = /\[(\d+)\]/g;
-  let last = 0;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(content)) !== null) {
-    if (match.index > last) {
-      parts.push(<span key={`text-${last}`}>{content.slice(last, match.index)}</span>);
-    }
-    const index = Number(match[1]);
-    const source = sources?.find((candidate) => candidate.index === index);
-    if (source) {
-      parts.push(
-        <button
-          key={`cite-${match.index}-${index}`}
-          type="button"
-          className="ai-cite"
-          title={source.text.slice(0, 120)}
-          onClick={() => onCite(source)}
-        >
-          [{index}]
-        </button>,
-      );
-    } else {
-      parts.push(<span key={`plain-${match.index}`}>[{index}]</span>);
-    }
-    last = pattern.lastIndex;
-  }
-  if (last < content.length) {
-    parts.push(<span key={`tail-${last}`}>{content.slice(last)}</span>);
-  }
-  return parts;
 }
 
 function AssistantMessage({
@@ -74,12 +43,13 @@ function AssistantMessage({
   onSave,
 }: {
   turn: AiTurn;
-  onCite: (source: AskSource) => void;
+  onCite: OpenSource;
   onRetry: () => void;
   canRetry: boolean;
   onSave: () => void;
 }) {
   const sources = turn.sources ?? [];
+  const limited = sources.some((source) => source.truncated);
   const hasContent = Boolean(turn.content.trim());
   const local = turn.channel === "local" || sources[0]?.bankId === "local";
   return (
@@ -91,7 +61,9 @@ function AssistantMessage({
         {sources.length > 0 && (
           <div className="ai-sources">
             <div className="ai-sources-head">
-              <span>{local ? `检索到 ${sources.length} 个本地页面` : `检索到 ${sources.length} 条远程记忆`}</span>
+              <span>{turn.scope?.kind && turn.scope.kind !== "space"
+                ? `${turn.scope.compare ? "对比" : "已读取"} ${sources.length} 篇文档`
+                : local ? `检索到 ${sources.length} 个本地页面` : `检索到 ${sources.length} 条远程记忆`}</span>
             </div>
             <div className="ai-source-list">
               {sources.map((source) => (
@@ -99,26 +71,27 @@ function AssistantMessage({
                   key={source.index}
                   type="button"
                   className="ai-source-chip"
-                  title={source.text}
-                  onClick={() => onCite(source)}
+                  title={[source.path, source.text].filter(Boolean).join("\n")}
+                  onClick={(event) => onCite(source, event.currentTarget)}
                 >
                   <span className="ai-source-index">{source.index}</span>
                   <span className="ai-source-text">
-                    {source.title || source.path || source.text.replace(/\s+/g, " ").slice(0, 80)}
+                    {(source.title && !sources.some((item) => item !== source && item.title === source.title) ? source.title : source.path) || source.title || source.text.replace(/\s+/g, " ").slice(0, 80)}
                   </span>
                 </button>
               ))}
             </div>
           </div>
         )}
+        {limited && <div className="ai-note">部分页面过长，仅依据节选作答。</div>}
         {hasContent ? (
           <div className="ai-content">
-            {renderAnswer(turn.content, sources, onCite)}
+            {turn.streaming ? turn.content : <AskAnswer text={turn.content} sources={sources} onCite={onCite} />}
             {turn.streaming && <span className="stream-caret" />}
           </div>
         ) : turn.streaming ? (
           <AiProgress label={turn.sources
-            ? local ? "Code 正在生成回答" : "Memory 正在生成回答"
+            ? local ? "正在生成回答" : "Memory 正在生成回答"
             : local ? "正在检索本地页面" : "正在检索远程记忆"} />
         ) : null}
         {turn.llmDisabled && !turn.error && (
@@ -133,8 +106,19 @@ function AssistantMessage({
             </button>
           </div>
         )}
-        {hasContent && !turn.streaming && !turn.error && (
+        {hasContent && !turn.streaming && !turn.stopped && !turn.error && (
           <div className="ai-answer-actions">
+            {local && sources.some((source) => source.path && source.pageId) && (
+              <button
+                type="button"
+                className="ghost-btn ai-report-btn"
+                disabled={!canRetry}
+                title="选择本次回答的来源，生成专题报告"
+                onClick={() => void openAnswerReport(turn.id)}
+              >
+                <FileText size={12} /> 专题报告
+              </button>
+            )}
             <button
               type="button"
               className="ghost-btn ai-save-page-btn"
@@ -150,11 +134,17 @@ function AssistantMessage({
 }
 
 export function AiPanel() {
+  const t = useT();
   const auth = useAppStore((state) => state.auth);
   const localAi = useAppStore((state) => state.localAi);
   const activeSpaceId = useAppStore((state) => state.activeSpaceId);
   const tree = useAppStore((state) => state.tree);
   const turns = useAppStore((state) => state.aiTurns[activeSpaceId ?? ""]) ?? [];
+  const book = useAppStore((s) => s.aiBooks[activeSpaceId ?? ""] ?? emptyBook);
+  const currentTitle = activeChat(book)?.title ?? t("问这个空间");
+  const items = useMemo(() => book.chats.map(({ id, title, updatedAt, turns }) => ({
+    id, title, updatedAt, count: turns.filter((turn) => turn.role === "user").length,
+  })), [book]);
   const request = useAppStore((state) => state.aiRequest);
   const bankId = useAppStore((state) =>
     state.activeSpaceId ? (state.bankIds[state.activeSpaceId] ?? null) : null,
@@ -165,42 +155,49 @@ export function AiPanel() {
   const settings = useAppStore((state) => state.setSettingsOpen);
   const readSpaceBank = useAppStore((state) => state.readSpaceBank);
   const sendAiMessage = useAppStore((state) => state.sendAiMessage);
-  const stopAi = useAppStore((state) => state.stopAi);
+  const scope = useAppStore((state) => state.askScope);
+  const setScope = useAppStore((state) => state.setAskScope);
   const newAiChat = useAppStore((state) => state.newAiChat);
+  const selectAiChat = useAppStore((s) => s.selectAiChat);
+  const renameAiChat = useAppStore((s) => s.renameAiChat);
+  const deleteAiChat = useAppStore((s) => s.deleteAiChat);
   const retryAi = useAppStore((state) => state.retryAi);
   const newPage = useAppStore((state) => state.newPage);
   const saveAnswerAsPage = useAppStore((state) => state.saveAnswerAsPage);
   const toggleAi = useAppStore((state) => state.toggleAi);
   const openPage = useAppStore((state) => state.openPage);
-  const [input, setInput] = useState("");
+  const [review, setReview] = useState<SourceReview | null>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const sourceRequest = useRef(0);
   const [docMap, setDocMap] = useState<Record<string, string>>({});
   const scrollRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const needsDocMap = turns.some((turn) => turn.sources?.some((source) => source.documentId && !source.pageId));
 
   const busy = request !== null && request.spaceId === activeSpaceId;
   const otherStreaming = request !== null && request.spaceId !== activeSpaceId;
   const localReady = Boolean(localAi?.available);
-  const canChat = localReady || Boolean(auth?.loggedIn);
-  const hasPages = useMemo(() => collectPagePaths(tree).some((path) => !path.endsWith(".db.md")), [tree]);
+  const canChat = useAppStore(canUseAi);
+  const hasPages = useMemo(() => collectPagePaths(tree).some(isAskPage), [tree]);
   const empty = localReady && !hasPages;
-  const ready = !empty && (localReady || Boolean(bankId)) && !otherStreaming;
+  const ready = canChat && !empty && (localReady || Boolean(bankId)) && !otherStreaming;
   const follow = useRef(true);
 
   useEffect(() => {
     follow.current = true;
-    setInput("");
-    setDocMap({});
-  }, [activeSpaceId]);
+    setReview(null);
+    return () => { sourceRequest.current++; };
+  }, [activeSpaceId, book.activeId]);
 
   useEffect(() => {
-    if (!localReady && auth?.loggedIn && activeSpaceId && !bankId) {
+    if (!localReady && canChat && activeSpaceId && !bankId) {
       void readSpaceBank(activeSpaceId);
     }
-  }, [localReady, auth?.loggedIn, activeSpaceId, bankId, readSpaceBank]);
+  }, [localReady, canChat, activeSpaceId, bankId, readSpaceBank]);
 
   useEffect(() => {
     let cancelled = false;
-    if (!activeSpaceId) return;
+    setDocMap({});
+    if (!activeSpaceId || !needsDocMap) return;
     void ipc
       .vaultPageIds(activeSpaceId)
       .then((map) => {
@@ -220,16 +217,12 @@ export function AiPanel() {
     return () => {
       cancelled = true;
     };
-  }, [activeSpaceId, tree]);
+  }, [activeSpaceId, tree, needsDocMap]);
 
   useEffect(() => {
     const element = scrollRef.current;
     if (element && follow.current) element.scrollTop = element.scrollHeight;
   }, [turns, busy]);
-
-  useEffect(() => {
-    if (canChat && ready) inputRef.current?.focus();
-  }, [canChat, ready, activeSpaceId]);
 
   const dismissOverlay = () => {
     const panel = scrollRef.current?.closest(".ai-panel");
@@ -238,47 +231,63 @@ export function AiPanel() {
     }
   };
 
-  const openSource = async (source: AskSource) => {
-    const path =
-      (source.documentId ? docMap[source.documentId] : undefined) ?? source.path;
-    if (!path) {
-      useAppStore.getState().toast("找不到对应页面，可能已移走或删除", "info");
-      return;
-    }
-    dismissOverlay();
-    await openPage(path);
-    const snippet = source.text;
-    const started = Date.now();
-    const attempt = () => {
-      const state = useAppStore.getState();
-      if (state.activeSpaceId !== activeSpaceId || state.page?.path !== path) return;
-      const root = document.querySelector("#editor-scroll .tome-prose") as HTMLElement | null;
-      if (root) {
-        const range = findRangeForText(root, snippet);
+  const openSource: OpenSource = async (source, button, paragraph) => {
+    if (!activeSpaceId) return;
+    const requestId = ++sourceRequest.current;
+    const current = () => requestId === sourceRequest.current &&
+      useAppStore.getState().activeSpaceId === activeSpaceId;
+    const toast = useAppStore.getState().toast;
+    try {
+      const path = source.bankId === "local" && source.pageId
+        ? await ipc.aiOrganizeSourcePath(activeSpaceId, source.pageId)
+        : (source.documentId ? docMap[source.documentId] : undefined) ?? source.path;
+      if (!current()) return;
+      if (!path) {
+        toast("找不到对应页面，可能已移走或删除", "info");
+        return;
+      }
+      const samePage = useAppStore.getState().page?.path === path;
+      const disk = samePage ? await ipc.vaultRead(activeSpaceId, path) : null;
+      if (!current()) return;
+      await openPage(path);
+      const page = useAppStore.getState().page;
+      if (!current() || page?.path !== path) return;
+      trigger.current = button;
+      const next = sourceReview(path, page.version, source.paragraphs, paragraph, !!disk && disk.hash !== page.hash);
+      setReview(next);
+      // Preserve snippet-based navigation for legacy Memory answers.
+      if (paragraph || next.note || !source.text || source.pageId) return;
+      const deadline = performance.now() + 1500;
+      const attempt = () => {
+        if (!current() || useAppStore.getState().page?.path !== path) return;
+        const root = document.querySelector<HTMLElement>("#editor-scroll .tome-prose");
+        const range = root && findRangeForText(root, source.text);
         if (range) {
           scrollRangeIntoView(range);
           flashRangeHighlight(range);
-          return;
-        }
-      }
-      if (Date.now() - started < 2000) window.setTimeout(attempt, 120);
-    };
-    window.setTimeout(attempt, 120);
+        } else if (performance.now() < deadline) window.setTimeout(attempt, 120);
+      };
+      window.setTimeout(attempt, 120);
+    } catch {
+      if (current()) toast("无法读取来源页，请检查文件是否存在", "error");
+    }
   };
 
-  const canSend =
-    Boolean(input.trim()) &&
-    canChat &&
-    Boolean(activeSpaceId) &&
-    ready &&
-    !busy;
+  const returnToChat = () => {
+    sourceRequest.current++;
+    setReview(null);
+    requestAnimationFrame(() => {
+      if (trigger.current?.isConnected) {
+        trigger.current.scrollIntoView({ block: "nearest" });
+        trigger.current.focus({ preventScroll: true });
+      }
+    });
+  };
 
-  const submit = () => {
-    const text = input.trim();
-    if (!canSend || !text) return;
+  const send = (text: string, resolved: AskScope) => {
+    setReview(null);
     follow.current = true;
-    setInput("");
-    void sendAiMessage(text);
+    void sendAiMessage(text, resolved);
   };
 
   const sample = useAppStore((s) => s.prefs.guide?.spaceId === s.activeSpaceId);
@@ -292,174 +301,173 @@ export function AiPanel() {
   );
 
   return (
-    <aside className="ai-panel" aria-label="问这个空间">
-      <header className="ai-header">
-        <div className="ai-title">
-          <Sparkles size={15} />
-          <span>问这个空间</span>
-        </div>
-        <div className="ai-header-actions">
-          <button
-            type="button"
-            className="icon-btn"
-            title="新对话"
-            disabled={turns.length === 0}
-            onClick={() => { setInput(""); follow.current = true; newAiChat(); inputRef.current?.focus(); }}
-          >
-            <Plus size={16} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            title="关闭 (⌘J)"
-            onClick={() => toggleAi(false)}
-          >
-            <X size={16} />
-          </button>
-        </div>
-        <AiChannel />
-      </header>
+    <>
+      <aside className={review ? "ai-panel is-reviewing" : "ai-panel"} aria-label={t("问这个空间")}>
+        <header className="ai-header">
+          <div className="ai-title">
+            <Sparkles size={15} />
+            <span title={currentTitle}>{currentTitle}</span>
+          </div>
+          <div className="ai-header-actions">
+            <ChatHistory key={activeSpaceId} items={items} activeId={book.activeId} busy={busy}
+              onSelect={selectAiChat} onRename={renameAiChat} onDelete={deleteAiChat} />
+            <button
+              type="button"
+              className="icon-btn"
+              title="新对话"
+              aria-label="新对话"
+              disabled={busy || !book.activeId}
+              onClick={newAiChat}
+            >
+              <Plus size={16} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              title="关闭 (⌘J)"
+              onClick={() => toggleAi(false)}
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <AiChannel busy={Boolean(request)} />
+        </header>
 
-      {!localAi ? (
-        <div className="ai-empty"><AiProgress label="正在检测 AI 服务" /></div>
-      ) : !canChat ? (
-        <div className="ai-empty ai-empty-auth">
-          <div className="ai-empty-icon">
-            <LockKeyhole size={22} />
+        {book.issue && <div className="ai-history-warning" role="status">
+          {book.issue === "unreadable" ? "无法读取旧对话。原记录已保留，新消息仅在本次运行中可见。" :
+            "本机存储不足或不可用。最近的更改尚未保存，请先复制重要内容。"}
+        </div>}
+        {!localAi && !turns.length ? (
+          <div className="ai-empty"><AiProgress label="正在检测 AI 服务" /></div>
+        ) : !canChat && !turns.length ? (
+          <div className="ai-empty ai-empty-auth ai-first-model">
+            <div className="ai-empty-icon">
+              <Plug size={22} aria-hidden />
+            </div>
+            <h3>{t("选择一个模型开始提问")}</h3>
+            <p>{auth?.loggedIn ? t("从账号中选择模型，也可以使用本地模型或自定义接口。")
+              : t("连接本机运行的 Ollama、LM Studio 或自定义接口。无需登录，也无需安装 ZMZAI Code。")}</p>
+            <button type="button" className="primary-btn" data-ai-setup aria-haspopup="dialog"
+              onClick={() => settings(true, "ai")}>
+              {t(auth?.loggedIn ? "AI 与模型" : "连接本地或自定义模型")}
+            </button>
+            {!auth?.loggedIn && <AccountButton compact />}
+            {!localAi?.kind && <p className="ai-fine">{localAi?.reason}</p>}
           </div>
-          <h3>连接 AI 后提问</h3>
-          <p>
-            在 ZMZAI Code 中配置模型后，点上方刷新即可提问，无需登录折页。
-          </p>
-          <AccountButton compact />
-          <p className="ai-fine">
-            也可以登录后手动同步当前空间，再使用远程 Memory。
-          </p>
-        </div>
-      ) : (
-        <>
-          <div className="ai-scroll" ref={scrollRef} onScroll={({ currentTarget: el }) => {
-            follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-          }}>
-            {!localReady && bankError && !bankId ? (
-              <div className="ai-bank-error">
-                <AlertCircle size={15} />
-                <p>无法连接记忆库：{bankError}</p>
-                <button
-                  type="button"
-                  className="ghost-btn"
-                  onClick={() => void readSpaceBank()}
-                >
-                  重试
-                </button>
-              </div>
-            ) : !localReady && !bankId ? (
-              <div className="ai-empty">
-                <h3>使用远程问答</h3>
-                <p>先选择要同步的空间，确认上传到 ZMZAI Memory 的页面。配置本地 Code 后可直接提问。</p>
-                <button className="primary-btn" onClick={() => settings(true, "sync")}>同步管理</button>
-              </div>
-            ) : empty && !turns.length ? (
-              <div className="ai-empty">
-                <FilePlus2 size={22} />
-                <h3>还没有可检索的页面</h3>
-                <p>先写一页 Markdown，再来提问。数据库不参与本地检索。</p>
-                <button className="primary-btn" onClick={() => void newPage()}>新建页面</button>
-              </div>
-            ) : turns.length === 0 ? (
-              <div className="ai-empty">
-                <div className="ai-empty-icon">
-                  <MessageSquareText size={22} />
+        ) : (
+          <>
+            <div className="ai-scroll" ref={scrollRef} onScroll={({ currentTarget: el }) => {
+              follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+            }}>
+              {!turns.length && !localReady && scope.kind !== "space" ? (
+                <div className="ai-empty">
+                  <h3>已保留指定范围</h3>
+                  <p>Memory 仅支持已同步的空间问答。选择账号、自定义或本地模型，即可继续使用指定的笔记。</p>
+                  <button className="primary-btn" onClick={() => settings(true, "ai")}>AI 与模型</button>
                 </div>
-                <h3>从笔记里找答案</h3>
-                <p>
-                  {localReady
-                    ? "折页在本地检索 Markdown 页面，将相关片段交给 Code 配置的模型。点 [编号] 回到原文。"
-                    : "回答会引用这里已同步的页面，点引用或来源就能跳回原文。"}
-                </p>
-                <div className="ai-suggestions">
-                  {suggestions.map((suggestion) => (
-                    <button
-                      key={suggestion}
-                      type="button"
-                      className="ai-suggestion"
-                      disabled={busy || !ready}
-                      onClick={() => void sendAiMessage(suggestion)}
-                    >
-                      {suggestion}
-                    </button>
-                  ))}
+              ) : !turns.length && !localReady && bankError && !bankId ? (
+                <div className="ai-bank-error">
+                  <AlertCircle size={15} />
+                  <p>无法连接记忆库：{bankError}</p>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => void readSpaceBank()}
+                  >
+                    重试
+                  </button>
                 </div>
-              </div>
-            ) : (
-              turns.map((turn) =>
-                turn.role === "user" ? (
-                  <div className="ai-msg ai-msg-user" key={turn.id}>
-                    <div className="ai-bubble">{turn.content}</div>
+              ) : !turns.length && !localReady && !bankId ? (
+                <div className="ai-empty">
+                  <h3>使用远程问答</h3>
+                  <p>在上方选择模型就能直接提问。使用 Memory 问答需先确认要同步的页面。</p>
+                  <button className="primary-btn" onClick={() => settings(true, "sync")}>同步管理</button>
+                </div>
+              ) : empty && !turns.length ? (
+                <div className="ai-empty">
+                  <FilePlus2 size={22} />
+                  <h3>还没有可检索的页面</h3>
+                  <p>先写一页 Markdown，再来提问。数据库不参与本地检索。</p>
+                  <button className="primary-btn" onClick={() => void newPage()}>新建页面</button>
+                </div>
+              ) : turns.length === 0 ? (
+                <div className="ai-empty">
+                  <div className="ai-empty-icon">
+                    <MessageSquareText size={22} />
                   </div>
-                ) : (
-                  <AssistantMessage
-                    key={turn.id}
-                    turn={turn}
-                    onCite={(source) => void openSource(source)}
-                    canRetry={!request && ready}
-                    onRetry={() => { follow.current = true; void retryAi(turn.id); }}
-                    onSave={() => { dismissOverlay(); void saveAnswerAsPage(turn.id); }}
-                  />
-                ),
-              )
-            )}
-          </div>
-          <div className="ai-composer-wrap">
-            {otherStreaming && (
-              <div className="ai-other-stream">另一个空间正在生成回答…</div>
-            )}
-            <div className="ai-composer">
-              <textarea
-                ref={inputRef}
-                value={input}
-                rows={1}
-                placeholder={empty ? "请先创建 Markdown 页面" : "问这个空间里的任何事…"}
-                disabled={!ready}
-                onChange={(event) => setInput(event.target.value)}
-                onKeyDown={(event) => {
-                  if (
-                    event.key === "Enter" &&
-                    !event.shiftKey &&
-                    !event.nativeEvent.isComposing
-                  ) {
-                    event.preventDefault();
-                    submit();
-                  }
-                }}
-              />
-              {busy ? (
-                <button
-                  type="button"
-                  className="ai-send is-stop"
-                  title="停止生成"
-                  onClick={() => stopAi()}
-                >
-                  <Square size={11} fill="currentColor" /> 停止
-                </button>
+                  <h3>{scope.compare ? "对比所选页面" : scope.kind === "space" ? "从笔记里找答案" : "只问指定的内容"}</h3>
+                  <p>
+                    {scope.compare ? "选择 2 至 6 篇笔记，直接发送或补充对比要求。点击引用核对每条结论。"
+                      : scope.kind !== "space" ? "只使用下方所选页面及相同范围的近期对话。输入 @ 可添加页面。"
+                      : localReady
+                      ? "折页在本地检索 Markdown 页面，将相关片段及与该模型最近的对话发送给它。点 [编号] 回到原文。"
+                      : "回答会引用这里已同步的页面，点引用或来源就能跳回原文。"}
+                  </p>
+                  {scope.kind === "space" && <div className="ai-suggestions">
+                    {suggestions.map((suggestion) => (
+                      <button
+                        key={suggestion}
+                        type="button"
+                        className="ai-suggestion"
+                        disabled={busy || !ready}
+                        onClick={() => send(suggestion, scope)}
+                      >
+                        {suggestion}
+                      </button>
+                    ))}
+                  </div>}
+                </div>
               ) : (
-                <button
-                  type="button"
-                  className="ai-send"
-                  title="发送 (Enter)"
-                  disabled={!canSend}
-                  onClick={submit}
-                >
-                  <Send size={15} />
-                </button>
+                turns.map((turn) =>
+                  turn.role === "user" ? (
+                    <div className="ai-msg ai-msg-user" key={turn.id}>
+                      <div className="ai-bubble">
+                        {turn.scope && turn.scope.kind !== "space" && (
+                          <span className="ai-scope-summary" title={turn.scope.paths.join("\n")}>
+                            {turn.scope.compare ? "文档对比" : turn.scope.kind === "current" ? "当前页" : "指定页"}
+                            {" · "}{turn.scope.paths.map((path) => path.replace(/\.(md|markdown)$/i, "")).join("、")}
+                          </span>
+                        )}
+                        {turn.content}
+                      </div>
+                    </div>
+                  ) : (
+                    <AssistantMessage
+                      key={turn.id}
+                      turn={turn}
+                      onCite={openSource}
+                      canRetry={!request && ready}
+                      onRetry={() => { follow.current = true; void retryAi(turn.id); }}
+                      onSave={() => { dismissOverlay(); void saveAnswerAsPage(turn.id); }}
+                    />
+                  ),
+                )
               )}
             </div>
-            <div className="ai-disclaimer">
-              Enter 发送 · ⇧ Enter 换行 · 请核对原文
-            </div>
-          </div>
-        </>
-      )}
-    </aside>
+            {!canChat ? (
+              <div className="ai-empty-auth ai-chat-resume">
+                <span>已保存的对话可在本机查看</span>
+                <button className="ghost-btn" type="button" onClick={() => settings(true, "ai")}>
+                  选择模型继续提问
+                </button>
+                {!auth?.loggedIn && <AccountButton compact />}
+              </div>
+            ) : (
+              <>
+                {!!turns.length && !localReady && !bankId && !otherStreaming && (
+                  <button className="ghost-btn" type="button" onClick={() => settings(true, "sync")}>
+                    手动同步后可使用 Memory
+                  </button>
+                )}
+                <AskComposer key={activeSpaceId + ":" + book.activeId}
+                  scope={scope} onScopeChange={setScope} onSend={send}
+                  ready={ready} busy={busy} otherStreaming={otherStreaming} empty={empty} direct={localReady} />
+              </>
+            )}
+          </>
+        )}
+      </aside>
+      {review && <ReviewBar review={review} onReturn={returnToChat} label="返回问答" />}
+    </>
   );
 }

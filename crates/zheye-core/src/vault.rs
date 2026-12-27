@@ -71,6 +71,12 @@ pub fn canonical_root(root: &Path) -> Result<PathBuf> {
     Ok(canonical)
 }
 
+// On Windows a drive prefix can replace the parent in Path::join, and a
+// colon inside a file name can select an NTFS alternate data stream.
+fn invalid_component(part: &str) -> bool {
+    part.contains('\0') || (cfg!(windows) && part.contains(':'))
+}
+
 /// Normalize a vault-relative path: NFC, forward slashes, no `..`, no hidden
 /// segments, no attachment folders. Returns a canonical relative path.
 pub fn normalize_rel(input: &str) -> Result<String> {
@@ -88,7 +94,7 @@ pub fn normalize_rel(input: &str) -> Result<String> {
         if part == ".." {
             return Err(ZheyeError::InvalidPath("路径不允许包含 ..".to_string()));
         }
-        if part.contains('\0') {
+        if invalid_component(part) {
             return Err(ZheyeError::InvalidPath("路径包含非法字符".to_string()));
         }
         if part.starts_with('.') {
@@ -118,9 +124,9 @@ fn validate_single_name(name: &str) -> Result<String> {
     if trimmed == "." || trimmed == ".." {
         return Err(ZheyeError::InvalidName("名称无效".to_string()));
     }
-    if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains('\0') {
+    if trimmed.contains('/') || trimmed.contains('\\') || invalid_component(trimmed) {
         return Err(ZheyeError::InvalidName(
-            "名称不能包含路径分隔符".to_string(),
+            "名称不能包含路径分隔符或非法字符".to_string(),
         ));
     }
     if trimmed.starts_with('.') {
@@ -289,7 +295,7 @@ fn normalize_asset_rel(input: &str) -> Result<String> {
                 .ok_or_else(|| ZheyeError::InvalidPath("附件路径越出 Space".to_string()))?;
             continue;
         }
-        if part.contains('\0') || part.starts_with('.') {
+        if invalid_component(part) || part.starts_with('.') {
             return Err(ZheyeError::InvalidPath("附件路径包含非法片段".to_string()));
         }
         parts.push(part);
@@ -1011,6 +1017,20 @@ mod tests {
         }
         assert!(write_page(&root, "../x.md", "x", None).is_err());
         assert!(!root.parent().unwrap().join("x.md").exists());
+    }
+
+    #[test]
+    fn windows_drive_prefixes_and_streams_cannot_replace_page_paths() {
+        assert_eq!(normalize_rel(r"笔记\记录.md").unwrap(), "笔记/记录.md");
+        for name in ["C:记录.md", "记录.md:隐藏.md"] {
+            assert_eq!(normalize_rel(name).is_err(), cfg!(windows));
+            assert_eq!(
+                normalize_rel(&format!("笔记/{name}")).is_err(),
+                cfg!(windows)
+            );
+            assert_eq!(validate_single_name(name).is_err(), cfg!(windows));
+        }
+        assert_eq!(normalize_asset_rel("C%3Aimage.png").is_err(), cfg!(windows));
     }
 
     #[test]

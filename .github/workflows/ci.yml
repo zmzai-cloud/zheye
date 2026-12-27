@@ -1,0 +1,76 @@
+name: Zheye CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, "release/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: Frontend and share service
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: node scripts/release.mjs check
+      - run: node --test scripts/test-release.mjs
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm audit --audit-level high
+      - run: pnpm test
+      - run: pnpm build
+      - run: python3 -B -m unittest discover -s ops/share
+      - run: pnpm exec playwright install --with-deps --only-shell chromium
+      - name: Check models, chat history, reports and related pages with mock data
+        env:
+          TOME_UI_URL: http://127.0.0.1:1420
+        run: |
+          pnpm dev --host 127.0.0.1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          curl --fail --silent --show-error --retry-connrefused --retry 15 --retry-delay 1 "$TOME_UI_URL" >/dev/null
+          node scripts/smoke-onboarding.mjs
+          node scripts/smoke-models.mjs
+          node scripts/smoke-ask.mjs
+          node scripts/smoke-history.mjs
+          node scripts/smoke-report.mjs
+          node scripts/smoke-related.mjs
+
+  desktop:
+    name: Rust on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      TOME_PAT: ""
+      TOME_LOCAL_AI: "off"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: runner.os == 'macOS'
+        run: cargo +stable fmt --all -- --check
+      - if: runner.os == 'macOS'
+        run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo +stable test --workspace --locked

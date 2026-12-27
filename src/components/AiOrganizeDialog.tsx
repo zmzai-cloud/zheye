@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  FileText,
   Download,
-  ArrowLeft,
   RotateCcw,
   Save,
   Sparkles,
@@ -20,8 +20,11 @@ import {
   pickSavePath,
 } from "../lib/ipc";
 import { EXPORT_PRINT_CSS } from "../lib/exportDoc";
+import { ReviewBar, sourceReview, type SourceReview } from "./SourceReview";
 import { isImeComposing } from "../lib/keyboard";
 import { displayName } from "../lib/markdown";
+import { REPORT_OUTLINE, reportInstruction, reportSelection } from "../lib/report";
+import "./ReportSetup.css";
 import {
   buildOrganizedPageContent,
   buildOrganizedStandaloneHtml,
@@ -29,17 +32,20 @@ import {
   ensureTitleHeading,
   normalizeOrganizedMarkdown,
   organizedMarkdownHtml,
+  pageCitations,
   titleFromMarkdown,
 } from "../lib/organize";
-import type { AiActionStreamPayload } from "../lib/types";
-import { useAppStore, type AiOrganizeSeed } from "../store/app";
+import type { AiActionStreamPayload, OrganizeSourceSnapshot } from "../lib/types";
+import { canUseAi, useAppStore, type AiOrganizeSeed } from "../store/app";
+import { AiChannel } from "./AiStatus";
 
 type OrganizeStatus = "idle" | "running" | "done" | "error" | "canceled";
 
 export function AiOrganizeDialog() {
   const seed = useAppStore((s) => s.aiOrganize);
-  if (!seed) return null;
-  return <OrganizeModal key={`${seed.spaceId}:${seed.paths.join("|")}`} seed={seed} />;
+  const activeSpace = useAppStore((s) => s.activeSpaceId);
+  if (!seed || seed.spaceId !== activeSpace) return null;
+  return <OrganizeModal key={JSON.stringify(seed)} seed={seed} />;
 }
 
 // Scope print styles to the preview without a separate WebKit browsing context.
@@ -60,28 +66,32 @@ function HtmlPreview({ html }: { html: string }) {
     article.innerHTML = html;
     root.replaceChildren(style, article);
   }, [html]);
-  return <div ref={host} className="organize-html-preview" role="region" aria-label="HTML 预览" />;
+  return <div ref={host} data-modal-shadow="" className="organize-html-preview" role="region" aria-label="HTML 预览" />;
 }
 
 function OrganizeModal({ seed }: { seed: AiOrganizeSeed }) {
   const close = useAppStore((s) => s.closeAiOrganize);
-  const localAi = useAppStore((s) => s.localAi);
-  const auth = useAppStore((s) => s.auth);
-  const authBusy = useAppStore((s) => s.authBusy);
   const refreshLocalAi = useAppStore((s) => s.refreshLocalAi);
-  const login = useAppStore((s) => s.login);
   const refreshTree = useAppStore((s) => s.refreshTree);
   const openPage = useAppStore((s) => s.openPage);
   const clearSelection = useAppStore((s) => s.clearSelection);
   const toast = useAppStore((s) => s.toast);
 
-  const [instruction, setInstruction] = useState("帮我整理一下这几篇页面的思路，形成结构清晰的文档。");
+  const report = seed.report;
+  const [topic, setTopic] = useState(report?.topic ?? "");
+  const [selected, setSelected] = useState(() => report?.pageIds.map(Boolean) ?? []);
+  const [instruction, setInstruction] = useState(report ? REPORT_OUTLINE : "帮我整理一下这几篇页面的思路，形成结构清晰的文档。");
+  const topicInput = useRef<HTMLInputElement>(null);
+  const sourceCount = report ? selected.filter(Boolean).length : seed.paths.length;
+  const submittedCount = useRef(sourceCount);
   const [mode, setMode] = useState<"doc" | "html">("doc");
   const [title, setTitle] = useState("");
   const [result, setResult] = useState("");
   const [status, setStatus] = useState<OrganizeStatus>("idle");
   const [error, setError] = useState("");
-  const [checkingSource, setCheckingSource] = useState(false);
+  const [review, setReview] = useState<SourceReview | null>(null);
+  const snapshots = useRef<Promise<OrganizeSourceSnapshot[]> | null>(null);
+  const [paths, setPaths] = useState(seed.paths);
   const lastCitation = useRef<HTMLElement | null>(null);
   const openingSource = useRef(false);
   const [saving, setSaving] = useState(false);
@@ -92,16 +102,18 @@ function OrganizeModal({ seed }: { seed: AiOrganizeSeed }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
 
-  const localReady = Boolean(localAi?.available);
-  const connected = localReady || Boolean(auth?.loggedIn);
-  const channelLabel = localReady
-    ? "本地 ZMZAI Code"
-    : auth?.loggedIn
-      ? "远程 Memory"
-      : "未连接 AI";
+  const localAi = useAppStore((s) => s.localAi);
+  const available = useAppStore(canUseAi);
+  const connected = report ? Boolean(localAi?.available && localAi.historyScope) : available;
+  const editingReport = report && status !== "running" && status !== "done";
+  const canStart = connected && !saving && !!instruction.trim() && (!report || (!!sourceCount && !!topic.trim()));
+  const isActive = () => {
+    const state = useAppStore.getState();
+    return state.activeSpaceId === seed.spaceId && state.aiOrganize === seed;
+  };
 
   useEffect(() => {
-    textareaRef.current?.focus();
+    (topicInput.current ?? textareaRef.current)?.focus();
   }, []);
 
   useEffect(() => {
@@ -116,26 +128,28 @@ function OrganizeModal({ seed }: { seed: AiOrganizeSeed }) {
         setResult(resultRef.current);
         if (!titleEditedRef.current) {
           const derived = titleFromMarkdown(resultRef.current, "");
-          if (derived) setTitle(derived);
+          if (derived) setTitle(pageCitations(derived, submittedCount.current));
         }
       } else if (payload.event === "done") {
         requestRef.current = null;
         const clean = normalizeOrganizedMarkdown(resultRef.current);
         if (!clean) {
           setStatus("error");
-          setError("模型没有返回整理结果，请重试");
+          setError("模型没有返回内容，请重试");
           return;
         }
         resultRef.current = clean;
         setResult(clean);
         setStatus("done");
-        if (!titleEditedRef.current) setTitle(titleFromMarkdown(clean, "整理结果"));
+        if (!titleEditedRef.current) {
+          setTitle(pageCitations(titleFromMarkdown(clean, report ? "专题报告" : "整理结果"), submittedCount.current));
+        }
       } else if (payload.event === "error") {
         requestRef.current = null;
         const message =
           typeof payload.data.message === "string"
             ? payload.data.message
-            : "AI 整理失败，请重试";
+            : "生成失败，请重试";
         setStatus("error");
         setError(message);
       }
@@ -160,27 +174,58 @@ function OrganizeModal({ seed }: { seed: AiOrganizeSeed }) {
   }, []);
 
   const cleanResult = useMemo(() => normalizeOrganizedMarkdown(result), [result]);
-  const displayTitle = (title.trim() || titleFromMarkdown(cleanResult)).slice(0, 80);
+  const displayTitle = (title.trim() || pageCitations(titleFromMarkdown(cleanResult), paths.length)).slice(0, 80);
   const docHtml = useMemo(() => {
     if (!cleanResult) return "";
     try {
-      if (status !== "done") return organizedMarkdownHtml(cleanResult);
+      if (status !== "done") return organizedMarkdownHtml(pageCitations(cleanResult, paths.length));
       const html = organizedMarkdownHtml(ensureTitleHeading(cleanResult, displayTitle));
-      return citationPreviewHtml(html, seed.paths);
+      return citationPreviewHtml(html, paths);
     } catch {
       return "";
     }
-  }, [cleanResult, displayTitle, status, seed.paths]);
+  }, [cleanResult, displayTitle, status, paths]);
+
+  // A source may be moved while its preview is open. Never regenerate from
+  // an unrelated file that has since taken the original path.
+  const resolvePaths = async (forRetry: boolean) => {
+    const sources = await snapshots.current;
+    if (!sources) return paths;
+    return Promise.all(sources.map(async (source, index) => {
+      if (!source.pageId) return paths[index];
+      const path = await ipc.aiOrganizeSourcePath(seed.spaceId, source.pageId);
+      if (!path && (forRetry || report)) throw new Error(`找不到来源页：${paths[index]}`);
+      return path ?? paths[index];
+    }));
+  };
+
   const checkSource = async (index: number, trigger: HTMLElement) => {
-    const path = seed.paths[index];
-    if (!path || openingSource.current || useAppStore.getState().aiOrganize !== seed) return;
+    if (!paths[index] || saving || openingSource.current || !isActive()) return;
     openingSource.current = true;
     try {
+      const source = (await snapshots.current)?.[index];
+      const path = source?.pageId
+        ? await ipc.aiOrganizeSourcePath(seed.spaceId, source.pageId)
+        : paths[index];
+      if (!isActive()) return;
+      if (!path) {
+        toast("找不到来源页，可能已移动或删除", "info");
+        return;
+      }
+      const samePage = useAppStore.getState().page?.path === path;
+      // An already-open page may have changed on disk before its watcher fires.
+      const disk = samePage ? await ipc.vaultRead(seed.spaceId, path) : null;
+      if (!isActive()) return;
       await openPage(path);
       const state = useAppStore.getState();
-      if (state.aiOrganize !== seed || state.page?.path !== path) return;
+      if (!isActive() || state.page?.path !== path) return;
       lastCitation.current = trigger;
-      setCheckingSource(true);
+      setReview(sourceReview(
+        path, state.page.version, source?.paragraphs, Number(trigger.dataset.paragraph),
+        !!disk && disk.hash !== state.page.hash,
+      ));
+    } catch {
+      if (isActive()) toast("无法读取来源页，请检查文件是否存在", "error");
     } finally {
       openingSource.current = false;
     }
@@ -195,50 +240,71 @@ function OrganizeModal({ seed }: { seed: AiOrganizeSeed }) {
   };
 
   const returnToPreview = () => {
-    setCheckingSource(false);
+    setReview(null);
     requestAnimationFrame(() => lastCitation.current?.focus({ preventScroll: true }));
   };
 
   const start = async () => {
-    if (requestRef.current || saving) return;
-    const text = instruction.trim();
+    if (requestRef.current || saving || openingSource.current || !isActive()) return;
+    if (report && !canStart) return;
+    const text = report ? reportInstruction(topic, instruction) : instruction.trim();
     if (!text) {
       setError("请先写一句想怎么整理");
       setStatus("error");
       return;
     }
     if (!connected) {
-      setError("请先配置本地 ZMZAI Code，或登录后使用远程 Memory");
+      setError("请先在「AI 与模型」中选择模型");
       setStatus("error");
       return;
     }
     const id = `organize-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     requestRef.current = id;
-    submittedInstruction.current = text;
+    submittedInstruction.current = report ? topic.trim() : text;
+    submittedCount.current = sourceCount;
     resultRef.current = "";
     setResult("");
     setError("");
     setTitle("");
     titleEditedRef.current = false;
-    setStatus("running");
     try {
+      const selection = report ? reportSelection(seed, selected) : null;
+      if (selection) setPaths(selection.paths);
+      setStatus("running");
       await useAppStore.getState().flushSave();
-      if (requestRef.current !== id) return;
+      if (requestRef.current !== id || !isActive()) return;
       if (useAppStore.getState().page?.dirty) {
         requestRef.current = null;
         setStatus("error");
-        setError("页面尚未保存，请先处理保存失败或冲突再整理");
+        setError("页面尚未保存，请先处理保存失败或冲突");
         return;
       }
-      await ipc.aiOrganizeStart(id, seed.spaceId, seed.paths, text, mode);
+      const currentPaths = selection?.paths ?? await resolvePaths(true);
+      if (requestRef.current !== id || !isActive()) return;
+      const historyScope = localAi?.historyScope;
+      if (selection && (!historyScope || historyScope !== useAppStore.getState().localAi?.historyScope)) {
+        throw new Error("模型已变更，请核对当前模型后重新生成");
+      }
+      setPaths(currentPaths);
+      const previous = snapshots.current;
+      const request = selection && historyScope
+        ? ipc.aiOrganizeStart(id, seed.spaceId, currentPaths, text, mode, { historyScope, pageIds: selection.pageIds })
+        : ipc.aiOrganizeStart(id, seed.spaceId, currentPaths, text, mode);
+      snapshots.current = request;
+      try {
+        await request;
+      } catch (error) {
+        if (snapshots.current === request) snapshots.current = previous;
+        throw error;
+      }
     } catch (caught) {
       const payload = await isIpcError(caught);
       if (requestRef.current === id) {
         requestRef.current = null;
         setStatus("error");
-        setError(payload?.message ?? "无法开始整理");
+        setError(caught instanceof Error ? caught.message : payload?.message ?? "无法开始生成");
+        void refreshLocalAi();
       }
-      void refreshLocalAi();
     }
   };
 
@@ -258,21 +324,24 @@ function OrganizeModal({ seed }: { seed: AiOrganizeSeed }) {
   };
 
   const savePage = async () => {
-    if (status !== "done" || saving) return;
+    if (status !== "done" || saving || openingSource.current || !isActive()) return;
     const markdown = normalizeOrganizedMarkdown(resultRef.current);
     if (!markdown) return;
     const pageTitle = displayTitle;
     setSaving(true);
     setError("");
     try {
-      const first = seed.paths[0] ?? "";
+      const sourcePaths = await resolvePaths(false);
+      if (!isActive()) return;
+      const first = sourcePaths[0] ?? "";
       const parent = first.includes("/") ? first.slice(0, first.lastIndexOf("/")) : null;
       const created = await ipc.vaultCreatePage(seed.spaceId, parent, pageTitle);
       const content = buildOrganizedPageContent({
         markdown,
         title: pageTitle,
-        sourcePaths: seed.paths,
+        sourcePaths,
         instruction: submittedInstruction.current,
+        report: Boolean(report),
       });
       try {
         await ipc.vaultWrite(seed.spaceId, created.path, content, created.hash);
@@ -282,8 +351,10 @@ function OrganizeModal({ seed }: { seed: AiOrganizeSeed }) {
         setSaving(false);
         return;
       }
+      if (!isActive()) return;
       await refreshTree();
-      clearSelection();
+      if (!isActive()) return;
+      if (!report) clearSelection();
       close();
       await openPage(created.path);
       toast(`已保存为页面：${created.path}`, "success");
@@ -295,15 +366,15 @@ function OrganizeModal({ seed }: { seed: AiOrganizeSeed }) {
   };
 
   const exportHtml = async () => {
-    if (status !== "done") return;
+    if (status !== "done" || saving || !isActive()) return;
     const markdown = normalizeOrganizedMarkdown(resultRef.current);
     if (!markdown) return;
     const pageTitle = displayTitle;
     setSaving(true);
     try {
       const destination = await pickSavePath(`${pageTitle.replace(/[\\/:*?"<>|]/g, "-")}.html`, "html");
-      if (!destination) return;
-      const html = buildOrganizedStandaloneHtml(pageTitle, markdown, katexCss);
+      if (!destination || !isActive()) return;
+      const html = buildOrganizedStandaloneHtml(pageTitle, markdown, katexCss, paths.length, report ? paths : undefined);
       const finalPath = await ipc.exportHtml(destination, html);
       toast(`已导出 HTML：${finalPath}`, "success");
     } catch (caught) {
@@ -322,40 +393,46 @@ function OrganizeModal({ seed }: { seed: AiOrganizeSeed }) {
       handleClose();
     } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
-      if (status !== "running") void start();
+      if (!report && status !== "running") void start();
     }
   };
 
-  const showResultArea = status !== "idle" || Boolean(result);
+  const showResultArea = !editingReport && (status !== "idle" || Boolean(result));
+  const startLabel = report
+    ? status === "idle" ? "确认生成报告" : "重新生成报告"
+    : status === "idle" ? "开始整理" : "重新整理";
+  const hint = report
+    ? sourceCount ? "先预览，再保存或导出。" : "请至少选择一篇来源页。"
+    : "结果可存为新页面，或导出 HTML。不会覆盖已有笔记。";
   const exportHtmlDisabled = status !== "done" || !cleanResult;
 
   const modal = (
     <div
       className="organize-layer"
-      hidden={checkingSource}
+      hidden={Boolean(review)}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && status !== "running") handleClose();
       }}
     >
       <div
-        className={`organize-modal${showResultArea ? " has-result" : ""}`}
+        className={`organize-modal${showResultArea ? " has-result" : ""}${report ? " report-modal" : ""}`}
         role="dialog"
         aria-modal="true"
-        aria-label="AI 整理"
+        aria-label={report ? "专题报告" : "AI 整理"}
         onKeyDown={onKeyDown}
       >
         <header className="organize-header">
           <span className="organize-mark" aria-hidden="true">
-            <Sparkles size={15} />
+            {report ? <FileText size={15} /> : <Sparkles size={15} />}
           </span>
-          <strong>AI 整理</strong>
-          <span className="organize-channel">{channelLabel}</span>
-          <span className="organize-count">已选 {seed.paths.length} 篇页面</span>
+          <strong>{report ? "专题报告" : "AI 整理"}</strong>
+          <AiChannel compact busy={status === "running" || Boolean(report && status === "done")} />
+          <span className="organize-count">已选 {sourceCount} 篇页面</span>
           <button
             type="button"
             className="icon-btn organize-close"
             title={status === "running" ? "停止并关闭 (Esc)" : "关闭 (Esc)"}
-            aria-label="关闭 AI 整理"
+            aria-label={report ? "关闭专题报告" : "关闭 AI 整理"}
             onClick={handleClose}
           >
             <X size={15} />
@@ -363,21 +440,44 @@ function OrganizeModal({ seed }: { seed: AiOrganizeSeed }) {
         </header>
 
         <section className="organize-setup">
-          <div className="organize-sources" role="group" aria-label="整理来源">
-            {seed.paths.map((path, index) => (
-              <button
-                type="button"
-                className="organize-source-chip"
-                key={path}
-                title={path}
-                disabled={status !== "done" || saving}
-                onClick={(event) => void checkSource(index, event.currentTarget)}
-              >
-                [{index + 1}] <span>{displayName(path)}</span>
-              </button>
-            ))}
-          </div>
-          <textarea
+          {editingReport && report ? (
+            <div className="report-setup">
+              <label htmlFor="report-topic">报告主题</label>
+              <input id="report-topic" ref={topicInput} value={topic} placeholder="填写要研究的问题"
+                onChange={(event) => setTopic(event.target.value)} />
+              <label htmlFor="report-outline">报告结构</label>
+              <textarea id="report-outline" rows={4} value={instruction} placeholder="每行填写一个章节标题"
+                onChange={(event) => setInstruction(event.target.value)} />
+              <span id="report-sources">回答来源</span>
+              <div className="report-sources" role="group" aria-labelledby="report-sources">
+                {seed.paths.map((path, index) => (
+                  <label key={path} className="report-source" title={path}>
+                    <input type="checkbox" checked={selected[index]} disabled={!report.pageIds[index]}
+                      onChange={() => setSelected((previous) => previous.map((value, i) => index === i ? !value : value))} />
+                    <span>{path}</span>
+                    {!report.pageIds[index] && <small>来源已失效</small>}
+                  </label>
+                ))}
+              </div>
+              <p>确认后，折页会重新读取勾选的页面，把主题、结构和页面节选发给上方模型。不会附带对话记录。</p>
+            </div>
+          ) : (
+            <div className="organize-sources" role="group" aria-label={report ? "报告来源" : "整理来源"}>
+              {paths.map((path, index) => (
+                <button
+                  type="button"
+                  className="organize-source-chip"
+                  key={path}
+                  title={path}
+                  disabled={status !== "done" || saving}
+                  onClick={(event) => void checkSource(index, event.currentTarget)}
+                >
+                  [{index + 1}] <span>{displayName(path)}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {!report && <textarea
             ref={textareaRef}
             className="organize-instruction"
             value={instruction}
@@ -390,7 +490,9 @@ function OrganizeModal({ seed }: { seed: AiOrganizeSeed }) {
                 setError("");
               }
             }}
-          />
+          />}
+          {editingReport && status === "error" && <div className="organize-error" role="alert">{error}</div>}
+          {editingReport && status === "canceled" && <div className="organize-status-note" role="status">已停止生成，没有修改任何页面。</div>}
           <div className="organize-controls">
             <div className="organize-mode" role="group" aria-label="输出形式">
               <button
@@ -412,10 +514,18 @@ function OrganizeModal({ seed }: { seed: AiOrganizeSeed }) {
                 HTML 页面
               </button>
             </div>
-            <span className="organize-hint">
-              结果为普通 Markdown；可存为新页面，或导出 HTML。不会覆盖已有笔记。
-            </span>
+            <span className="organize-hint">{hint}</span>
             <span className="organize-spacer" />
+            {report && status === "done" && (
+              <button type="button" className="btn btn-ghost report-edit" disabled={saving}
+                onClick={() => {
+                  setStatus("idle");
+                  setError("");
+                  requestAnimationFrame(() => topicInput.current?.focus());
+                }}>
+                修改设置
+              </button>
+            )}
             {status === "running" ? (
               <button type="button" className="btn btn-ghost organize-stop" onClick={stop}>
                 <Square size={12} /> 停止
@@ -424,34 +534,17 @@ function OrganizeModal({ seed }: { seed: AiOrganizeSeed }) {
               <button
                 type="button"
                 className={`btn ${status === "done" || status === "error" ? "btn-ghost" : "btn-primary"} organize-start`}
-                disabled={saving || !connected || !instruction.trim()}
+                disabled={!canStart}
                 onClick={() => void start()}
               >
-                <Sparkles size={14} /> {status === "done" || status === "canceled" || status === "error" ? "重新整理" : "开始整理"}
+                <Sparkles size={14} /> {startLabel}
               </button>
             )}
           </div>
           {!connected && (
             <div className="organize-connect" role="status">
               <AlertCircle size={14} />
-              <span>需要本地 ZMZAI Code 或登录 ZMZAI 账号使用远程 Memory。</span>
-              <button
-                type="button"
-                className="ghost-btn"
-                onClick={() => void refreshLocalAi()}
-              >
-                重新检测
-              </button>
-              {!auth?.loggedIn && (
-                <button
-                  type="button"
-                  className="ghost-btn"
-                  disabled={authBusy}
-                  onClick={() => void login()}
-                >
-                  {authBusy ? "等待登录…" : "登录"}
-                </button>
-              )}
+              <span>{report ? "请选择账号、自定义或本地模型。专题报告不支持 Memory 问答通道。" : "点上方「选择模型」连接 AI。自定义和本地模型无需登录。"}</span>
             </div>
           )}
         </section>
@@ -461,8 +554,8 @@ function OrganizeModal({ seed }: { seed: AiOrganizeSeed }) {
             {status === "running" && (
               <div className="organize-progress" role="status">
                 <span className="organize-spinner" aria-hidden="true" />
-                <span>{cleanResult ? "正在整理…" : "正在读取所选页面并整理…"}</span>
-                <span className="organize-progress-note">本地优先 · 只读取选中的 {seed.paths.length} 篇页面</span>
+                <span>{report ? "正在撰写报告…" : cleanResult ? "正在整理…" : "正在读取所选页面并整理…"}</span>
+                <span className="organize-progress-note">本地优先 · 只读取选中的 {sourceCount} 篇页面</span>
               </div>
             )}
             {status === "canceled" && (
@@ -536,7 +629,7 @@ function OrganizeModal({ seed }: { seed: AiOrganizeSeed }) {
             </button>
           </footer>
         )}
-        {status === "error" && (
+        {!report && status === "error" && (
           <footer className="organize-footer">
             <span className="organize-footer-note">整理失败不会修改任何页面，可以重试。</span>
             <span className="organize-spacer" />
@@ -556,11 +649,7 @@ function OrganizeModal({ seed }: { seed: AiOrganizeSeed }) {
   return (
     <>
       {modal}
-      {checkingSource && (
-        <button type="button" autoFocus className="btn btn-primary organize-return" onClick={returnToPreview}>
-          <ArrowLeft size={14} /> 返回整理预览
-        </button>
-      )}
+      {review && <ReviewBar review={review} onReturn={returnToPreview} label={report ? "返回报告预览" : undefined} />}
     </>
   );
 }

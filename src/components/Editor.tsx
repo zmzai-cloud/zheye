@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   EditorContent,
   Extension,
@@ -68,7 +68,6 @@ import {
 } from "../lib/markdown";
 import type { TreeNode } from "../lib/types";
 import { useAppStore, type MenuItem, type OutlineItem } from "../store/app";
-import { SourceEditor } from "./SourceEditor";
 import { MermaidDiagram } from "./MermaidDiagram";
 import { EditorMinimap } from "./EditorMinimap";
 import { boardPreview } from "./whiteboardPreview";
@@ -83,6 +82,21 @@ import {
   MathBlock,
   MathInline,
 } from "./ExtendedNodes";
+
+const SourceEditor = lazy<typeof import("./SourceEditor").SourceEditor>(async () => {
+  const { SourceEditor } = await import("./SourceEditor").catch(() => ({ SourceEditor: SourceLoadError }));
+  return { default: SourceEditor };
+});
+
+function SourceLoadError() {
+  useEffect(() => {
+    const store = useAppStore.getState();
+    if (!store.sourceMode) return;
+    store.toggleSourceMode();
+    store.toast("源码编辑器加载失败，已返回文档模式，请重新启动折页后再试", "error");
+  }, []);
+  return <></>;
+}
 
 function ImageNodeView({ node, selected, editor }: NodeViewProps) {
   const src = typeof node.attrs.src === "string" ? node.attrs.src : "";
@@ -202,6 +216,12 @@ const CODE_LANGUAGES = [
   { value: "mermaid", label: "Mermaid" },
 ];
 
+function parseEditorDocument(editor: Editor, markdown: string) {
+  const manager = editor.markdown;
+  if (!manager) throw new Error("markdown manager unavailable");
+  return editor.schema.nodeFromJSON(expandWebLinks(manager.parse(markdown)));
+}
+
 /**
  * Replace the whole ProseMirror document from Markdown without polluting the
  * undo stack on page/source loads (`history: false`), or as one distinct undo
@@ -213,10 +233,7 @@ function replaceEditorDocument(
   options: { history: boolean; emitUpdate: boolean },
 ) {
   try {
-    const manager = editor.markdown;
-    if (!manager) throw new Error("markdown manager unavailable");
-    const json = expandWebLinks(manager.parse(markdown));
-    const doc = editor.schema.nodeFromJSON(json);
+    const doc = parseEditorDocument(editor, markdown);
     const tr = editor.state.tr.replaceWith(0, editor.state.doc.content.size, doc.content);
     if (options.history) {
       closeHistory(tr);
@@ -427,13 +444,10 @@ const 折页Links = Extension.create({
                 value.toLowerCase().replace(/\.(md|markdown)$/, "");
               const wanted = normalize(raw);
               const wantedBase = wanted.split("/").pop() ?? wanted;
-              const found = paths.find((path) => {
-                const normalized = normalize(path);
-                return (
-                  normalized === wanted ||
-                  (normalized.split("/").pop() ?? normalized) === wantedBase
-                );
-              });
+              // A saved comparison may link to two notes with the same basename.
+              const found = paths.find((path) => path === raw)
+                ?? paths.find((path) => normalize(path) === wanted)
+                ?? (!wanted.includes("/") && paths.find((path) => normalize(path).split("/").pop() === wantedBase));
               if (found) {
                 event.preventDefault();
                 void store.openPage(found);
@@ -1460,6 +1474,29 @@ export function PageEditor() {
         sourceModeRef.current
           ? sourceTextRef.current
           : joinFrontmatter(frontmatterRef.current, serializeMarkdown(editor)),
+      findParagraph: (version, markdown) => {
+        if (editor.isDestroyed || loadedVersionRef.current !== version) return "loading";
+        if (sourceModeRef.current) return "unsupported";
+        // Compare whole top-level paragraphs, including marks and link targets.
+        // A prefix or a nested paragraph in a list is not the same evidence.
+        try {
+          const parsed = parseEditorDocument(editor, prepareMarkdownForEditor(markdown));
+          const expected = parsed.firstChild;
+          if (parsed.childCount !== 1 || expected?.type.name !== "paragraph" || !expected.textContent.trim()) {
+            return "unsupported";
+          }
+          const matches: number[] = [];
+          editor.state.doc.forEach((node, pos) => {
+            if (node.eq(expected)) matches.push(pos);
+          });
+          if (!matches.length) return "changed";
+          if (matches.length > 1) return "ambiguous";
+          const target = editor.view.nodeDOM(matches[0]);
+          return target instanceof HTMLElement && target.isConnected ? target : "loading";
+        } catch {
+          return "unsupported";
+        }
+      },
       scrollToHeading: (pos) => {
         const doc = editor.state.doc;
         if (pos < 0 || pos > doc.content.size) return;
@@ -1726,6 +1763,10 @@ export function PageEditor() {
     if (selectTitle) useAppStore.setState({ selectNewTitle: false });
     const { frontmatter, body } = splitFrontmatter(page.content);
     frontmatterRef.current = frontmatter;
+    // WebKit can anchor the empty editor's paragraph below the new heading.
+    // Keep an existing top position without resetting a reader's scroll on reload.
+    const scroller = editor.view.dom.closest<HTMLElement>(".editor-scroll");
+    const wasAtTop = scroller?.scrollTop === 0;
     replaceEditorDocument(editor, body.length > 0 ? prepareMarkdownForEditor(body) : "", {
       history: false,
       emitUpdate: false,
@@ -1741,6 +1782,7 @@ export function PageEditor() {
     } catch {
       // documents starting with an atom node keep their default selection
     }
+    if (scroller && wasAtTop && scroller.scrollTop > 0) scroller.scrollTop = 0;
     if (sourceModeRef.current) {
       sourceTextRef.current = page.content;
       setSourceText(page.content);
@@ -1875,12 +1917,14 @@ export function PageEditor() {
       <EditorContent editor={editor} />
       {minimap && !sourceMode && <EditorMinimap editor={editor} />}
       {sourceMode && (
-        <SourceEditor
-          key={`${pagePath}-${readOnly}`}
-          value={sourceText}
-          readOnly={readOnly}
-          onChange={handleSourceChange}
-        />
+        <Suspense fallback={<div className="editor-loading" role="status">正在加载源码编辑器…</div>}>
+          <SourceEditor
+            key={`${pagePath}-${readOnly}`}
+            value={sourceText}
+            readOnly={readOnly}
+            onChange={handleSourceChange}
+          />
+        </Suspense>
       )}
       {blockHandle && !readOnly && !sourceMode && (
         <div

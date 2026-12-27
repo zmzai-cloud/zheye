@@ -734,6 +734,7 @@ export function Sidebar() {
   const importFiles = useAppStore((s) => s.importFiles);
   const importLink = useAppStore((s) => s.importLink);
   const openAiOrganize = useAppStore((s) => s.openAiOrganize);
+  const openComparison = useAppStore((s) => s.openComparison);
   const setPaletteOpen = useAppStore((s) => s.setPaletteOpen);
   const openMenu = useAppStore((s) => s.openMenu);
   const askText = useAppStore((s) => s.askText);
@@ -1011,6 +1012,11 @@ export function Sidebar() {
               >
                 AI 整理
               </button>
+              {selectedPaths.length > 1 && (
+                <button type="button" className="selection-btn" title="对比所选页面" onClick={openComparison}>
+                  对比
+                </button>
+              )}
               <button
                 type="button"
                 className="selection-btn is-danger"

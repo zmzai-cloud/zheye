@@ -1,0 +1,219 @@
+.ask-composer {
+  position: relative;
+  font-size: 12px;
+}
+
+.ask-controls, .ask-memory, .ask-picker-head, [data-ask-sidebar] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ask-controls {
+  margin: 0 -2px 9px;
+}
+
+.ask-controls .segmented {
+  flex: 1;
+  background: rgba(var(--ink-rgb), .055);
+}
+
+.ask-controls button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  gap: 3px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  white-space: nowrap;
+  color: var(--ink-soft);
+  min-height: 25px;
+  padding: 0 4px;
+}
+
+.ask-controls button:enabled:hover,
+.ask-picker-head button:hover,
+.ask-memory button:hover,
+[data-ask-sidebar]:enabled:hover {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.ask-controls button[aria-pressed="true"] {
+  background: var(--paper);
+  color: var(--accent-ink);
+  font-weight: 550;
+  box-shadow: 0 1px 2px rgba(var(--ink-rgb), .08);
+}
+
+.ask-controls [data-ask-compare] {
+  flex: none;
+  padding: 0 6px;
+  gap: 4px;
+}
+
+.ask-controls [data-ask-compare][aria-pressed="true"] {
+  background: var(--accent-soft);
+  box-shadow: none;
+}
+
+.ask-controls button:disabled, .ask-picker [aria-disabled="true"] {
+  opacity: .48;
+}
+
+.ask-hint {
+  margin: 0 0 8px;
+  line-height: 1.5;
+  font-size: 11.5px;
+  color: var(--zm-muted);
+}
+
+.ask-memory {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.ask-pages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 77px;
+  margin: -3px -2px 6px;
+  padding: 2px;
+  overflow: auto;
+}
+
+.ask-pages button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 5px;
+  font-size: 11.5px;
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  border-radius: 5px;
+}
+
+.ask-pages:has(button:nth-child(4)) button {
+  max-width: calc(50% - 2px);
+}
+
+.ask-pages button:hover, .ask-pages button.is-missing {
+  background: rgba(var(--danger-rgb), .1);
+  color: var(--zm-danger);
+}
+
+.ask-pages svg, .ask-picker svg {
+  flex: none;
+}
+
+.ask-page-label {
+  display: flex;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.ask-page-label span,
+.ask-options button > span,
+.ask-options small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ask-picker {
+  position: absolute;
+  z-index: 4;
+  inset: auto 10px calc(100% - 3px);
+  display: flex;
+  flex-direction: column;
+  padding: 5px;
+  gap: 4px;
+  border-radius: 12px;
+  border: 1px solid var(--zm-rule);
+  background: var(--raised, var(--paper));
+  box-shadow: var(--overlay-shadow);
+}
+
+.ask-picker-head {
+  min-height: 32px;
+  padding-left: 6px;
+  color: var(--ink-soft);
+  border-bottom: 1px solid var(--zm-rule);
+}
+
+.ask-picker-head .ask-search {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  padding: 4px 0;
+  user-select: text;
+}
+
+.ask-picker-head:focus-within {
+  border-color: var(--accent);
+}
+
+.ask-count {
+  margin-left: auto;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ask-memory button, .ask-picker-head button, [data-ask-sidebar] {
+  font-size: 11.5px;
+  padding: 4px 6px;
+  color: var(--accent-ink);
+  border-radius: 5px;
+}
+
+[data-ask-sidebar]:disabled, .ask-picker p {
+  color: var(--ink-faint);
+}
+
+.ask-picker p {
+  text-align: center;
+}
+
+.ask-options {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.ask-options button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 7px;
+  border-radius: 6px;
+  padding: 6px 7px;
+  text-align: left;
+}
+
+.ask-options button[data-active],
+.ask-options button:hover {
+  background: var(--zm-secondary);
+}
+
+.ask-options button[aria-selected="true"] {
+  color: var(--accent-ink);
+}
+
+.ask-options button > span {
+  flex: 1;
+}
+
+.ask-options small {
+  display: block;
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--ink-faint);
+}

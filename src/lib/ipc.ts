@@ -1,11 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { previewRelated, type PreviewNote } from "./related";
 
 import type {
   AskHistoryTurn,
+  AskScope,
+  AskSource,
   AskStreamPayload,
   AiActionStreamPayload,
+  AiModelConfig,
   AgentRequestPayload,
   AuthStatus,
   Backlink,
@@ -24,6 +28,7 @@ import type {
   ImportPick,
   IpcErrorPayload,
   LocalAiStatus,
+  OrganizeSourceSnapshot,
   FavoritePage,
   PageContent,
   PageLinks,
@@ -47,6 +52,8 @@ import type {
   WriteResult,
 } from "./types";
 import { emptyWhiteboardScene, renderWhiteboardSvg } from "./whiteboard";
+import { mockOrganizeParagraphs } from "./organize";
+import { isAskPage, scopeError } from "./ask";
 import type { WhiteboardData } from "./whiteboard";
 
 export function isTauri(): boolean {
@@ -330,6 +337,13 @@ export const ipc = {
   authLogin: () => call<AuthStatus>("auth_login"),
   authLogout: () => call<AuthStatus>("auth_logout"),
   localAiStatus: () => call<LocalAiStatus>("local_ai_status"),
+  aiModelConfig: () => call<AiModelConfig>("ai_model_config"),
+  aiListModels: (config: AiModelConfig, apiKey?: string) =>
+    call<string[]>("ai_list_models", { config, apiKey }),
+  aiTestModel: (config: AiModelConfig, apiKey?: string) =>
+    call<void>("ai_test_model", { config, apiKey }),
+  aiSaveModel: (config: AiModelConfig, apiKey?: string) =>
+    call<AiModelConfig>("ai_save_model", { config, apiKey }),
   spaceBankId: (spaceId: string) => call<string | null>("space_bank_id", { spaceId }),
   syncPreview: (spaceId: string) => call<SyncItem[]>("sync_preview", { spaceId }),
   syncPage: (spaceId: string, item: SyncItem) => call<string>("sync_page", { spaceId, item }),
@@ -338,7 +352,9 @@ export const ipc = {
     spaceId: string,
     query: string,
     history: AskHistoryTurn[],
-  ) => call<void>("ask_start", { requestId, spaceId, query, history }),
+    historyScope: string,
+    scope: AskScope,
+  ) => call<void>("ask_start", { requestId, spaceId, query, history, historyScope, scope }),
   askCancel: (requestId: string) => call<boolean>("ask_cancel", { requestId }),
   aiActionStart: (
     requestId: string,
@@ -363,14 +379,18 @@ export const ipc = {
     paths: string[],
     instruction: string,
     mode: "doc" | "html",
+    report?: { historyScope: string; pageIds: string[] },
   ) =>
-    call<void>("ai_organize_start", {
+    call<OrganizeSourceSnapshot[]>("ai_organize_start", {
       requestId,
       spaceId,
       paths,
       instruction,
       mode,
+      report,
     }),
+  aiOrganizeSourcePath: (spaceId: string, pageId: string) =>
+    call<string | null>("ai_organize_source_path", { spaceId, pageId }),
   aiOrganizeCancel: (requestId: string) =>
     call<boolean>("ai_organize_cancel", { requestId }),
   agentRespond: (
@@ -521,7 +541,7 @@ export async function onAgentRequest(
 
 interface MockState {
   space: SpaceEntry;
-  pages: Map<string, { content: string; hash: string }>;
+  pages: Map<string, { content: string; hash: string; pageId?: string }>;
   assets: Map<string, string>;
   prefs: Prefs;
   auth: AuthStatus;
@@ -540,6 +560,15 @@ interface MockState {
 }
 
 const mockSynced = new Map<string, string>();
+// Like the desktop configuration, this is shared by all spaces. Browser
+// preview never retains or sends the entered API key.
+let previewModels: AiModelConfig = {
+  kind: "auto",
+  accountModel: "",
+  custom: { baseUrl: "", model: "", hasKey: false },
+  ollama: { baseUrl: "http://127.0.0.1:11434/v1", model: "", hasKey: false },
+  lmstudio: { baseUrl: "http://127.0.0.1:1234/v1", model: "", hasKey: false },
+};
 let mock: MockState | null = null;
 const mockSpaces = new Map<string, MockState>();
 const mockEntries = () => Array.from(mockSpaces.values(), (s) => s.space);
@@ -560,10 +589,42 @@ function mockHash(s: string): string {
 
 function ensureMock(): MockState {
   if (!mock) {
-    mock = makeMock();
+    // Match the desktop's first_run seed in an isolated, signed-out browser preview.
+    const firstRun = import.meta.env.DEV && typeof window !== "undefined" &&
+      new URLSearchParams(window.location.search).get("first-run") === "1";
+    mock = firstRun ? mockGuide() : makeMock();
+    if (firstRun) {
+      const files = import.meta.glob<string>("../../crates/zheye-core/src/hangzhou/*", {
+        eager: true, query: "?raw", import: "default",
+      });
+      const sample = (file: string) => files["../../crates/zheye-core/src/hangzhou/" + file];
+      for (const [path, file] of [["西湖的清晨.md", "morning.md"], ["湖畔半日路线.md", "route.md"], ["出行清单.md", "list.md"]]) {
+        const content = sample(file);
+        mock.pages.set(path, { content, hash: mockHash(content) });
+      }
+      mock.assets.set("assets/west-lake.svg", "data:image/svg+xml;base64," + bytesToBase64(new TextEncoder().encode(sample("west-lake.svg"))));
+      const spaceId = mock.space.id;
+      mock.prefs.guide = { spaceId, step: 1 };
+      mock.prefs.recentPages = [{ spaceId, path: "西湖的清晨.md", title: "西湖的清晨", openedAtMs: Date.now() }];
+      mock.auth = { loggedIn: false, modelSession: false, prefix: null, memoryBase: "" };
+      mock.bankIds.clear();
+      previewModels = { ...previewModels, kind: "account" };
+    }
     mockSpaces.set(mock.space.id, mock);
   }
   return mock;
+}
+
+function mockGuide(): MockState {
+  const sample = makeMock();
+  sample.space = { ...sample.space, id: "guide_" + Date.now(), name: "杭州旅行示例", path: "/mock/杭州旅行示例" };
+  sample.pages.clear();
+  for (const [name, content] of [
+    ["西湖的清晨", "# 西湖的清晨\n\n从断桥沿白堤出发。"],
+    ["湖畔半日路线", "# 湖畔半日路线\n\n西湖、白堤、孤山。"],
+    ["出行清单", "# 出行清单\n\n- [ ] 相机"],
+  ]) sample.pages.set(name + ".md", { content, hash: mockHash(content) });
+  return sample;
 }
 
 function makeMock(): MockState {
@@ -597,7 +658,7 @@ function makeMock(): MockState {
     },
     pages,
     assets,
-    auth: { loggedIn: true, displayName: "青禾", prefix: "zmk_mock1234", memoryBase: "mock://memory" },
+    auth: { loggedIn: true, modelSession: true, displayName: "青禾", prefix: "zmk_mock1234", memoryBase: "mock://memory" },
     bankIds: new Map([["sp_mock", "lec_mockbank01"]]),
     askTimers: new Map(),
     cancelledAsks: new Set(),
@@ -1234,7 +1295,7 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
         });
         state.history.set(path, snapshots.slice(0, 100));
       }
-      state.pages.set(path, { content, hash });
+      state.pages.set(path, { content, hash, pageId: existing?.pageId });
       mockEmit([path]);
       return ok<WriteResult>({ path, hash });
     }
@@ -1508,14 +1569,7 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
       return ok(outcome);
     }
     case "create_guide_space": {
-      const sample = makeMock();
-      sample.space = { ...sample.space, id: "guide_" + Date.now(), name: "杭州旅行示例", path: "/mock/杭州旅行示例" };
-      sample.pages.clear();
-      for (const [name, content] of [
-        ["西湖的清晨", "# 西湖的清晨\n\n从断桥沿白堤出发。"],
-        ["湖畔半日路线", "# 湖畔半日路线\n\n西湖、白堤、孤山。"],
-        ["出行清单", "# 出行清单\n\n- [ ] 相机"],
-      ]) sample.pages.set(name + ".md", { content, hash: mockHash(content) });
+      const sample = mockGuide();
       mockSpaces.set(sample.space.id, sample);
       return ok(sample.space);
     }
@@ -1591,22 +1645,62 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
     case "auth_status":
       return ok(state.auth);
     case "auth_login":
-      state.auth = { ...state.auth, loggedIn: true, displayName: "青禾" };
+      state.auth = { ...state.auth, loggedIn: true, modelSession: true, displayName: "青禾" };
       return ok(state.auth);
     case "auth_logout":
-      state.auth = { ...state.auth, loggedIn: false, displayName: null };
+      state.auth = { ...state.auth, loggedIn: false, modelSession: false, displayName: null };
       for (const timers of state.askTimers.values()) {
         for (const timer of timers) window.clearTimeout(timer);
       }
       state.askTimers.clear();
       return ok(state.auth);
-    case "local_ai_status":
+    case "ai_model_config":
+      return ok(previewModels);
+    case "ai_save_model":
+    case "ai_test_model":
+    case "ai_list_models": {
+      const config = args.config as AiModelConfig;
+      const { kind } = config;
+      const next = { ...previewModels, kind };
+      if (kind === "account") {
+        if (!state.auth.modelSession) throw new Error("请登录 ZMZAI 账号");
+        next.accountModel = config.accountModel;
+      } else if (kind !== "auto") {
+        const profile = config[kind];
+        const baseUrl = profile.baseUrl.trim().replace(/\/+$/, "");
+        if (!/^https?:\/\//.test(baseUrl)) throw new Error("请填写完整的模型服务地址");
+        const old = previewModels[kind];
+        const hasKey = args.apiKey == null ? old.baseUrl === baseUrl && old.hasKey : Boolean(String(args.apiKey).trim());
+        next[kind] = { baseUrl, model: profile.model.trim(), hasKey };
+      }
+      if (cmd === "ai_list_models") {
+        return ok(kind === "account" ? ["preview-chat", "preview-reasoning"] : ["local-chat", "local-small"]);
+      }
+      if (cmd === "ai_test_model") return ok(undefined);
+      previewModels = next;
+      return ok(next);
+    }
+    case "local_ai_status": {
+      const { kind, accountModel } = previewModels;
+      if (kind !== "auto") {
+        const available = kind !== "account" || Boolean(state.auth.modelSession && accountModel);
+        return ok<LocalAiStatus>({
+          kind, available,
+          historyScope: kind === "account" ? kind + accountModel : JSON.stringify([kind, previewModels[kind]]),
+          model: kind === "account" ? accountModel : previewModels[kind].model,
+          provider: { account: "ZMZAI", custom: "自定义模型", ollama: "Ollama", lmstudio: "LM Studio" }[kind],
+          reason: available ? null : "请登录 ZMZAI 或选择免登录模型",
+        });
+      }
       return ok<LocalAiStatus>({
+        kind,
+        historyScope: "preview-memory",
         available: false,
         provider: null,
         model: null,
         reason: "浏览器预览使用 mock 后端",
       });
+    }
     case "space_bank_id": {
       const spaceId = args.spaceId as string;
       return ok(state.bankIds.get(spaceId) ?? null);
@@ -1632,7 +1726,35 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
       const query = String(args.query ?? "");
       const bankId = state.bankIds.get(spaceId) ?? "lec_mockbank01";
       state.cancelledAsks.delete(requestId);
-      const docId = await mockPageDocId(spaceId, "欢迎.md");
+      const scope = args.scope as AskScope;
+      const direct = previewModels.kind !== "auto";
+      const problem = scopeError(scope, direct);
+      if (problem) throw new Error(problem);
+      const targets = scope.kind === "space"
+        ? state.pages.has("欢迎.md") ? ["欢迎.md"] : Array.from(state.pages.keys()).filter(isAskPage).slice(0, 1)
+        : scope.paths;
+      const sources: AskSource[] = await Promise.all(targets.map(async (path, i) => {
+        const page = state.pages.get(path);
+        if (!page) throw new Error("找不到选中的页面，请重新选择");
+        const paragraphs = mockOrganizeParagraphs(mockParseFrontmatter(page.content).body);
+        if (direct) page.pageId ??= crypto.randomUUID();
+        return {
+          index: i + 1, bankId: direct ? "local" : bankId, bankName: state.space.name,
+          type: direct ? "page" : "world", score: 0.92, link: direct ? "/local/" + path : "/banks/" + bankId + "/memories",
+          documentId: await mockPageDocId(spaceId, path),
+          text: direct ? (paragraphs[0] || page.content).slice(0, 300) : "个人知识库。每一页都是本地的 Markdown 文件。",
+          ...(direct ? { path, pageId: page.pageId, title: path.replace(/\.md$/i, ""), paragraphs } : {}),
+        };
+      }));
+      const citations = sources.map((source) => {
+        const marker = "[" + source.index + (source.paragraphs?.length ? ":1]" : "]");
+        return (source.title ?? "") + " " + marker;
+      });
+      const answer = scope.compare
+        ? "**逐页对照**\n\n" + citations.map((cite, i) => "- " + sources[i].text.slice(0, 60) + " " + cite).join("\n") +
+          "\n\n**待核实**\n\n原文中未提及的内容需要进一步确认。"
+        : scope.kind !== "space" ? "参考了 " + citations.join("、") + "。"
+        : `根据这个空间的记忆，折页是一个本地优先的个人知识库，页面直接保存为 Markdown 文件 ${citations[0] ?? ""}。你问的是「${query}」。`;
       const emit = (event: string, data: Record<string, unknown>) => {
         if (state.cancelledAsks.has(requestId)) return;
         for (const handler of mockAskListeners) handler({ requestId, event, data });
@@ -1641,22 +1763,10 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
       timers.push(
         window.setTimeout(() => {
           emit("sources", {
-            sources: [
-              {
-                index: 1,
-                bankId,
-                bankName: "Personal",
-                text: "个人知识库。每一页都是本地的 Markdown 文件。",
-                type: "world",
-                score: 0.92,
-                link: `/banks/${bankId}/memories`,
-                documentId: docId,
-              },
-            ],
-            totalHits: 1,
+            sources,
+            totalHits: sources.length,
             query,
           });
-          const answer = `根据这个空间的记忆，折页是一个本地优先的个人知识库，页面直接保存为 Markdown 文件 [1]。你问的是「${query}」。`;
           let cursor = 0;
           const interval = window.setInterval(() => {
             if (state.cancelledAsks.has(requestId)) {
@@ -1668,7 +1778,7 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
             if (chunk) emit("delta", { text: chunk });
             if (cursor >= answer.length) {
               window.clearInterval(interval);
-              emit("done", { llmDisabled: false, totalHits: 1 });
+              emit("done", { llmDisabled: false, totalHits: sources.length });
               state.askTimers.delete(requestId);
             }
           }, 35);
@@ -1727,24 +1837,47 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
       const requestId = String(args.requestId ?? "");
       const paths = Array.isArray(args.paths) ? args.paths.map(String) : [];
       const instruction = String(args.instruction ?? "").trim();
+      const report = args.report as { historyScope: string; pageIds: string[] } | undefined;
+      if (report) {
+        const status = await mockInvoke<LocalAiStatus>("local_ai_status", {});
+        if (!status.available || status.historyScope !== report.historyScope) {
+          throw { code: "VALIDATION", message: "使用的模型已变更，请确认后重新生成" };
+        }
+        if (paths.length > 6 || paths.length !== report.pageIds.length ||
+            new Set(report.pageIds).size !== paths.length ||
+            paths.some((path, i) => !isAskPage(path) || !report.pageIds[i] || state.pages.get(path)?.pageId !== report.pageIds[i])) {
+          throw { code: "VALIDATION", message: "报告来源已变更，请重新核对页面" };
+        }
+      }
       if (!paths.length) throw { code: "VALIDATION", message: "请先选择至少一篇页面" };
       if (!instruction) throw { code: "VALIDATION", message: "请先写一句想怎么整理" };
       const selected = paths.map((path) => {
         const page = state.pages.get(path);
         if (!page) throw { code: "NOT_FOUND", message: path };
         const title = /^#\s+(.+)$/m.exec(page.content.replace(/^---[\s\S]*?\n---\n/, ""))?.[1]?.replace(/[*_`~]/g, "").trim() ?? path.split("/").pop()!.replace(/\.md$/, "");
-        return { path, title, page };
+        page.pageId ??= crypto.randomUUID();
+        const paragraphs = mockOrganizeParagraphs(mockParseFrontmatter(page.content).body);
+        return { path, title, pageId: page.pageId, paragraphs };
       });
       const fallback = selected[0]?.title ? `${selected[0].title}：思路整理` : "整理结果";
       const title = `${mockImportTitleFromInstruction(instruction, fallback)}`.replace(/：思路整理$/, "");
-      const lines = [
+      const lines = report ? [
+        "# " + (/^专题报告主题：([^\n]+)/.exec(instruction)?.[1] || "专题报告"),
+        "", "## 核心结论", "",
+        ...selected.map((item, index) =>
+          `- ${item.paragraphs[0] || item.title} [${index + 1}${item.paragraphs.length ? ":1" : ""}]`),
+        "", "## 资料依据", "",
+        ...selected.map((item, index) => `- ${item.title} [${index + 1}]`),
+        "", "## 待核实事项", "", "请回到来源页核实结论。本报告由浏览器预览模拟生成。",
+      ] : [
         `# ${title.includes("整理") ? title : title + "：整理"}`,
         "",
         `根据选中的 ${selected.length} 篇页面整理（${instruction}）：`,
         "",
         "## 核心内容",
         "",
-        ...selected.slice(0, 4).map((item, index) => `- ${item.title} 的要点归纳 [${index + 1}]`),
+        ...selected.slice(0, 4).map((item, index) =>
+          `- ${item.title} 的要点归纳 [${index + 1}${item.paragraphs.length ? ":1" : ""}]`),
         "",
         "## 说明",
         "",
@@ -1771,7 +1904,13 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
         }, 170),
       ];
       mockAiOrganizeTimers.set(requestId, timers);
-      return ok(undefined);
+      return ok<OrganizeSourceSnapshot[]>(selected);
+    }
+    case "ai_organize_source_path": {
+      for (const [path, page] of state.pages) {
+        if (page.pageId === args.pageId) return ok(path);
+      }
+      return ok(null);
     }
     case "ai_organize_cancel": {
       const requestId = String(args.requestId ?? "");
@@ -2272,6 +2411,7 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
       return ok(true);
     case "vault_page_links": {
       const path = args.path as string;
+      if (state.space.id !== args.spaceId) throw { code: "NOT_FOUND", message: "找不到空间" };
       const page = state.pages.get(path);
       const rawLinks = page ? mockExtractLinks(page.content) : [];
       const outgoing = Array.from(
@@ -2282,10 +2422,17 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
         ),
       );
       const backlinks: Backlink[] = [];
+      const candidates: PreviewNote[] = [];
+      const tags = page ? mockExtractTags(page.content) : [];
       for (const [otherPath, other] of state.pages) {
         if (otherPath === path) continue;
         const links = mockExtractLinks(other.content);
-        if (!links.some((target) => mockResolveLink(target, otherPath, state.pages) === path)) {
+        const targets = links.map((target) => mockResolveLink(target, otherPath, state.pages))
+          .filter((target): target is string => Boolean(target));
+        if (!targets.includes(path)) {
+          candidates.push({
+            path: otherPath, content: other.content, targets, tags: mockExtractTags(other.content),
+          });
           continue;
         }
         const line =
@@ -2301,8 +2448,9 @@ async function mockInvoke<T>(cmd: string, args: Record<string, unknown>): Promis
       }
       return ok<PageLinks>({
         backlinks,
-        tags: page ? mockExtractTags(page.content) : [],
+        tags,
         outgoing,
+        related: page ? previewRelated({ path, content: page.content, tags, targets: outgoing }, candidates) : [],
       });
     }
     case "pins_list":
@@ -2533,6 +2681,7 @@ function mockResolveLink(
   from: string,
   pages: Map<string, { content: string; hash: string }>,
 ): string | null {
+  if (pages.has(target)) return target;
   const norm = target.toLowerCase().replace(/\.(md|markdown)$/, "");
   const parent = from.includes("/") ? from.slice(0, from.lastIndexOf("/")) : "";
   const candidates = [parent ? `${parent}/${norm}` : norm, norm];

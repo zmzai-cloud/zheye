@@ -1,3 +1,4 @@
+import { pageWikiLink } from "./markdown";
 import { generateHTML, type JSONContent } from "@tiptap/core";
 import { MarkdownManager } from "@tiptap/markdown";
 import StarterKit from "@tiptap/starter-kit";
@@ -50,13 +51,24 @@ export interface OrganizedPageInput {
   title: string;
   sourcePaths: string[];
   instruction: string;
+  report?: boolean;
   now?: Date;
 }
 
 /** Build the Markdown page that gets written when the user confirms saving. */
 export function buildOrganizedPageContent(input: OrganizedPageInput): string {
   const now = input.now ?? new Date();
-  const body = ensureTitleHeading(input.markdown, input.title);
+  const body = pageCitations(ensureTitleHeading(input.markdown, input.title), input.sourcePaths.length);
+  if (input.report) {
+    const references = input.sourcePaths.map((path, index) => {
+      const link = pageWikiLink(path) ?? path.replace(/\s+/g, " ");
+      return `- [${index + 1}] ${link}`;
+    });
+    return [
+      "---", "ai-report: true", `organized-at: ${now.toISOString()}`, "---", "",
+      body, "", "## 参考来源", "", ...references, "",
+    ].join("\n");
+  }
   const instruction = input.instruction.replace(/\s+/g, " ").trim();
   const truncated =
     instruction.length > 120 ? `${instruction.slice(0, 120)}…` : instruction;
@@ -88,11 +100,49 @@ const organizeExtensions = [
 ];
 const organizeMarkdown = new MarkdownManager({ extensions: organizeExtensions });
 
+export function mockOrganizeParagraphs(body: string): string[] {
+  return organizeMarkdown.instance.lexer(body)
+    .filter((block) => block.type === "paragraph")
+    .map((block) => block.raw.trim());
+}
+
+export const citationPattern = /(?<!\[)\[([1-9]\d?)(?::([1-9]\d{0,4}))?\](?!\])/g;
+
+export function parseAiMarkdown(markdown: string): JSONContent {
+  return organizeMarkdown.parse(markdown) as JSONContent;
+}
+
+/** Keep the Markdown verbatim outside prose citations, including literal code and URLs. */
+export function pageCitations(markdown: string, pageCount: number): string {
+  if (!/\[\d+:\d+\]/.test(markdown)) return markdown;
+  const parser = organizeMarkdown.instance;
+  const tokens = parser.lexer(markdown);
+  let cursor = 0;
+  let output = "";
+  parser.walkTokens(tokens, (token) => {
+    if (token.type === "link" || token.type === "image") {
+      // Consume links as a whole so a citation-like label stays literal.
+      token.tokens = [];
+    } else if (("tokens" in token && token.tokens?.length) || token.type === "list" || token.type === "table") {
+      return;
+    }
+    const start = markdown.indexOf(token.raw, cursor);
+    if (start < 0) return;
+    output += markdown.slice(cursor, start);
+    output += token.type === "text"
+      ? token.raw.replace(citationPattern, (match, page, paragraph) =>
+          paragraph && Number(page) <= pageCount ? `[${page}]` : match)
+      : token.raw;
+    cursor = start + token.raw.length;
+  });
+  return output + markdown.slice(cursor);
+}
+
 /** Render organized Markdown to a safe HTML fragment for preview / export. */
 export function organizedMarkdownHtml(markdown: string): string {
   const normalized = normalizeOrganizedMarkdown(markdown);
   if (!normalized) return "";
-  const json = organizeMarkdown.parse(normalized) as JSONContent;
+  const json = parseAiMarkdown(normalized);
   return generateHTML(json, organizeExtensions);
 }
 
@@ -101,8 +151,21 @@ export function buildOrganizedStandaloneHtml(
   title: string,
   markdown: string,
   katexCss: string,
+  pageCount: number,
+  reportSources?: string[],
 ): string {
-  return buildExportHtml(title, organizedMarkdownHtml(ensureTitleHeading(markdown, title)), katexCss);
+  const body = pageCitations(ensureTitleHeading(markdown, title), pageCount);
+  let html = organizedMarkdownHtml(body);
+  if (reportSources?.length) {
+    const list = document.createElement("ol");
+    for (const path of reportSources) {
+      const item = document.createElement("li");
+      item.textContent = path.split("/").pop() ?? "";
+      list.append(item);
+    }
+    html += "<h2>参考来源</h2>" + list.outerHTML;
+  }
+  return buildExportHtml(title, html, katexCss);
 }
 
 /** Only preview text is interactive. Never interpolate model text or paths into markup. */
@@ -120,7 +183,7 @@ export function citationPreviewHtml(html: string, paths: string[]): string {
   for (const node of nodes) {
     const fragment = document.createDocumentFragment();
     let offset = 0;
-    for (const match of node.data.matchAll(/(?<!\[)\[([1-9]\d?)\](?!\])/g)) {
+    for (const match of node.data.matchAll(citationPattern)) {
       const index = Number(match[1]) - 1;
       const path = paths[index];
       if (!path) continue;
@@ -128,9 +191,11 @@ export function citationPreviewHtml(html: string, paths: string[]): string {
       button.type = "button";
       button.className = "organize-citation";
       button.dataset.sourceIndex = String(index);
-      button.textContent = match[0];
-      button.title = path;
-      button.setAttribute("aria-label", `核对来源 ${match[1]} · ${path}`);
+      const paragraph = match[2];
+      if (paragraph) button.dataset.paragraph = paragraph;
+      button.textContent = `[${match[1]}]`;
+      button.title = paragraph ? `${path} · 定位引用段落` : path;
+      button.setAttribute("aria-label", `核对来源 ${match[1]} · ${button.title}`);
       fragment.append(node.data.slice(offset, match.index), button);
       offset = match.index + match[0].length;
     }

@@ -10,8 +10,11 @@ const FOCUSABLE = [
   "[tabindex]:not([tabindex='-1'])",
 ].join(",");
 
-function focusable(root: HTMLElement): HTMLElement[] {
-  return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((element) => {
+function focusable(root: HTMLElement | ShadowRoot): HTMLElement[] {
+  const candidates = root.querySelectorAll<HTMLElement>(`${FOCUSABLE},[data-modal-shadow]`);
+  return Array.from(candidates).flatMap((element) =>
+    element.shadowRoot ? focusable(element.shadowRoot) : [element],
+  ).filter((element) => {
     if (element.getAttribute("aria-hidden") === "true" || element.closest("[inert]")) return false;
     // Buttons/inputs can opt out of sequential focus; menus keep focus on their trigger.
     if (element.tabIndex < 0) return false;
@@ -68,16 +71,15 @@ export function useModalFocus() {
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Tab" || !current?.isConnected) return;
+      if (event.key !== "Tab" || !current?.isConnected || current.closest("[hidden]")) return;
       const items = focusable(current);
       if (items.length === 0) {
         event.preventDefault();
         focusModal(current);
         return;
       }
-      const index = document.activeElement instanceof HTMLElement
-        ? items.indexOf(document.activeElement)
-        : -1;
+      const focused = event.composedPath()[0];
+      const index = focused instanceof HTMLElement ? items.indexOf(focused) : -1;
       const next = event.shiftKey
         ? index <= 0 ? items.length - 1 : index - 1
         : index === -1 || index >= items.length - 1 ? 0 : index + 1;

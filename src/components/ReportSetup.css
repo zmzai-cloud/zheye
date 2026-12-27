@@ -1,0 +1,92 @@
+.organize-modal.report-modal:not(.has-result) {
+  width: min(640px, 100%);
+  max-height: 100%;
+}
+
+.report-modal:not(.has-result) .organize-setup {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 20px 14px;
+  border: 0;
+}
+
+.report-setup {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 14px 18px;
+  align-items: start;
+  font-size: 13px;
+}
+
+.report-setup > label,
+.report-setup > span {
+  color: var(--ink-soft);
+  font-weight: 500;
+  padding-top: 8px;
+}
+
+.report-setup > input,
+.report-setup > textarea {
+  width: 100%;
+  border-radius: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--zm-rule);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  line-height: 1.55;
+  outline: none;
+}
+
+.report-setup > textarea {
+  resize: vertical;
+  min-height: 72px;
+  max-height: 160px;
+}
+
+.report-setup > :is(input, textarea):focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.report-sources {
+  max-height: 132px;
+  overflow: auto;
+  margin: 1px 0;
+}
+
+.report-source {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 6px;
+  padding: 6px 8px;
+  cursor: pointer;
+  min-height: 31px;
+}
+
+.report-source input {
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+
+.report-source:hover { background: var(--zm-tint); }
+.report-source span { overflow-wrap: anywhere; }
+.report-source:has(:disabled) { color: var(--zm-muted); cursor: default; }
+.report-source small { flex: none; }
+
+.report-setup p {
+  grid-column: 1 / -1;
+  border-top: 1px solid var(--zm-rule);
+  padding-top: 12px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--zm-caption);
+  line-height: 1.6;
+}
+
+.report-modal .organize-header .ai-channel.is-compact {
+  max-width: min(58vw, 360px);
+}

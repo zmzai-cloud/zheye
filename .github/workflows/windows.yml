@@ -1,26 +1,115 @@
-name: Windows x64
-on: workflow_dispatch
+name: Windows x64 installer
+
+on:
+  workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
   package:
-    runs-on: windows-latest
-    timeout-minutes: 55
+    runs-on: windows-2025
+    timeout-minutes: 65
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      TOME_PAT: ""
+      TOME_LOCAL_AI: "off"
+      TARGET: x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.34.5
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      - uses: Swatinem/rust-cache@v2
+          cache: pnpm
+      - run: rustup toolchain install stable --profile minimal --target $env:TARGET
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Check application versions
+        id: app
+        run: |
+          node scripts/release.mjs check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          $tauri = Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json
+          $metadata = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
+          $desktop = $metadata.packages | Where-Object name -eq 'zheye'
+          if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$' -or
+              $version -cne $tauri.version -or $version -cne $desktop.version) {
+            throw 'Invalid or inconsistent package, Tauri and desktop versions'
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
       - run: pnpm install --frozen-lockfile
-      - run: pnpm tauri build --bundles nsis
-      - uses: actions/upload-artifact@v4
+      - run: pnpm test
+      - run: cargo test --workspace --locked --target $env:TARGET
+      - name: Build the frontend, desktop and NSIS installer
+        run: pnpm exec tauri build --ci --bundles nsis --target $env:TARGET -- --locked
+
+      - name: Verify x64 application and prepare installer checksum
+        env:
+          VERSION: ${{ steps.app.outputs.version }}
+        run: |
+          $release = Join-Path "target/$env:TARGET" 'release'
+          # NSIS itself may be a 32-bit bootstrapper. Check the actual app.
+          $app = Get-Item -LiteralPath "$release/zheye.exe"
+          $product = (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).productName
+          if ($app.VersionInfo.ProductName -cne $product -or $app.VersionInfo.ProductVersion -cne $env:VERSION) {
+            throw 'The Windows application name or version does not match the release'
+          }
+          $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($app.FullName))
+          try {
+            $reader.BaseStream.Position = 0x3c
+            $reader.BaseStream.Position = $reader.ReadUInt32()
+            if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
+              throw 'Expected a Windows x64 desktop executable'
+            }
+          } finally {
+            $reader.Dispose()
+          }
+          $installers = @(Get-ChildItem -LiteralPath "$release/bundle/nsis" -Filter '*.exe' -File)
+          if ($installers.Count -ne 1 -or $installers[0].Length -eq 0 -or
+              $installers[0].Name -notlike "*_${env:VERSION}_x64-setup.exe") {
+            throw 'Expected one version-matched NSIS installer'
+          }
+          $name = "Zheye-${env:VERSION}-Windows-x64-Setup.exe"
+          New-Item -ItemType Directory -Path windows-artifacts | Out-Null
+          Copy-Item -LiteralPath $installers[0].FullName -Destination "windows-artifacts/$name"
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "windows-artifacts/$name").Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content -Encoding ascii -LiteralPath "windows-artifacts/$name.sha256"
+
+      - name: Test silent installation, upgrade, note reopening and uninstall
+        id: smoke
+        timeout-minutes: 16
+        env:
+          VERSION: ${{ steps.app.outputs.version }}
+          ZHEYE_RUNNER: ${{ runner.environment }}
+        run: ./scripts/smoke-windows.ps1
+
+      - name: Upload Windows acceptance evidence
+        if: ${{ !cancelled() && (steps.smoke.outcome == 'success' || steps.smoke.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Zheye-Windows-x64
-          path: target/release/bundle/nsis/*.exe
+          name: Zheye-${{ steps.app.outputs.version }}-Windows-x64-smoke
+          path: ${{ runner.temp }}/zheye-windows-smoke.json
+          if-no-files-found: error
+
+      - name: Match installation evidence to the exact commit and setup file
+        run: |
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/zheye-windows-smoke.json" -Destination windows-artifacts
+          node scripts/release.mjs windows windows-artifacts $env:GITHUB_SHA
+
+      - name: Upload verified installer and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Zheye-${{ steps.app.outputs.version }}-Windows-x64
+          path: windows-artifacts/
+          compression-level: 0
           if-no-files-found: error

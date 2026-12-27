@@ -1,0 +1,138 @@
+.ai-first-model > .primary-btn {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.ai-first-model > .account-login {
+  color: var(--accent-ink);
+  background: transparent;
+  box-shadow: none;
+}
+
+.ai-first-model > .account-login:hover {
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+}
+
+.ai-first-model > .account-login .account-avatar {
+  display: none;
+}
+
+.settings-modal .m3-modal-title {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.settings-modal .settings-switch {
+  padding-inline: 5px;
+}
+
+.settings-modal .ai-model-settings {
+  gap: 13px;
+  padding: 3px;
+}
+
+.ai-model-settings > * {
+  flex: none;
+}
+
+.ai-model-settings .ai-model-sources {
+  display: grid;
+  grid-template-columns: repeat(5, auto);
+  gap: 3px;
+  padding: 3px;
+}
+
+.ai-model-sources .segmented-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 4px;
+  font-size: 12px;
+}
+
+.ai-model-sources .segmented-item:not(.is-active):hover {
+  color: var(--ink);
+  background: rgba(var(--ink-rgb), 0.05);
+}
+
+.ai-model-row,
+.ai-model-actions {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.ai-model-row .settings-label {
+  flex: 0 0 66px;
+}
+
+.ai-model-row .modal-input,
+.ai-model-row .ui-select-trigger.is-field {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  font-size: 12.5px;
+  border-radius: 7px;
+}
+
+.ai-model-row .modal-input::placeholder {
+  color: var(--ink-faint);
+}
+
+.ai-model-settings .btn {
+  flex: none;
+  padding-inline: 11px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.ai-model-row .btn:not(.btn-primary, .btn-ghost),
+.ai-model-actions .btn:not(.btn-primary) {
+  border: 1px solid var(--zm-rule);
+  box-shadow: none;
+}
+
+.ai-model-settings .m3-muted {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ai-model-actions {
+  margin-top: 2px;
+  border-top: 1px solid var(--zm-rule);
+  padding-top: 13px;
+}
+
+.ai-model-notice {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--zm-live);
+  overflow-wrap: anywhere;
+}
+
+.ai-model-notice[role="alert"] {
+  color: var(--zm-danger);
+}
+
+@media (max-width: 540px) {
+  .ai-model-settings .ai-model-sources {
+    grid-template-columns: repeat(3, auto);
+  }
+
+  .ai-model-row,
+  .ai-model-actions {
+    flex-wrap: wrap;
+  }
+
+  .ai-model-row .modal-input {
+    min-width: 120px;
+  }
+
+  .ai-model-actions .m3-muted {
+    flex-basis: 100%;
+  }
+}
