@@ -62,6 +62,9 @@ Open the **[one-minute source check](https://zheye.zmzai.cloud/en/?utm_source=gi
 4. Open **Appearance & Settings → AI & models** (`v0.4.0+`): connect **Ollama** (`http://127.0.0.1:11434/v1`), **LM Studio** (`http://127.0.0.1:1234/v1`), or any **OpenAI-compatible endpoint** without signing in — or sign in with a ZMZAI account.
 5. Click **Save and use**, then ask the workspace: *"What does the pilot tell us about wait times?"* Follow citation `[1]` back to the source paragraph: twelve out of twenty stores reported shorter waits, while no minute counts were logged — catching unsupported percentage claims before they enter your draft.
 
+> **Recommended for international users (no sign-up required):** Connect **Ollama**, **LM Studio**, or your own **OpenAI-compatible API key** (OpenAI, OpenRouter, DeepSeek, etc.) directly in **AI & models** for unlimited local-first usage.  
+> **Optional ZMZAI hosted account:** Currently uses a Chinese login UI and has no self-serve top-up page yet. New accounts include a small starter credit (¥1) for quick testing; if you'd like extra hosted test credits (¥5–¥20 for active testers or bug/feedback contributors), email `mifindxuan@gmail.com` with your account email and use case.
+
 ## Key Capabilities
 
 - **Block + Source Markdown Editor**: Slash menu (`/`), split preview, templates, version history, backlinks, and local-only Related Pages (zero model calls).
