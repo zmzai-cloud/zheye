@@ -1,23 +1,88 @@
-# Zheye
+<p align="center">
+  <img src="app-icon.png" width="72" height="72" alt="Zheye">
+</p>
 
-An open-source, local-first Markdown notebook for writers who want to check the sources behind an answer.
+<h1 align="center">Zheye · 折页</h1>
 
-[Try the one-minute source check](https://zheye.zmzai.cloud/en/?utm_source=github&utm_medium=readme&utm_campaign=source_check) · [Download](https://zheye.zmzai.cloud/en/#desktop) · [中文](README.md)
+<p align="center">
+  <strong>Open-source, local-first Markdown knowledge base where every AI answer links straight back to the exact source paragraph.</strong>
+</p>
 
-## Try it in a browser
+<p align="center">
+  <a href="https://zheye.zmzai.cloud/en/?utm_source=github&utm_medium=readme&utm_campaign=source_check"><strong>Try 1-Min Live Demo (No Sign-Up)</strong></a> ·
+  <a href="https://github.com/zmzai-cloud/zheye/releases/latest">Download Desktop App</a> ·
+  <a href="https://zheye.zmzai.cloud/zheye.mp4?v=031-45">45s Product Walkthrough</a> ·
+  <a href="README.md">简体中文</a>
+</p>
 
-Open citation [1] in the exercise. Compare the unit in the draft with the unit in the highlighted sentence. Choose the supported claim and download the revised Markdown. The sample is fictional and scripted. It runs without an account, model call or file upload.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-16a34a.svg" alt="MIT License"></a>
+  <a href="https://github.com/zmzai-cloud/zheye/releases/latest"><img src="https://img.shields.io/github/v/release/zmzai-cloud/zheye?label=release" alt="Latest Release"></a>
+  <img src="https://img.shields.io/badge/Local--First-Pure%20Markdown-18181b.svg" alt="Local-First Pure Markdown">
+  <img src="https://img.shields.io/badge/AI-Ollama%20%7C%20LM%20Studio%20%7C%20OpenAI-2563eb.svg" alt="Local and Custom AI">
+</p>
 
-## Try it on your desktop
+<p align="center">
+  <a href="https://zheye.zmzai.cloud/en/?utm_source=github&utm_medium=readme&utm_campaign=hero_gif">
+    <img src="docs/assets/zheye-hero.gif" width="100%" alt="Zheye 3D concept preview: click citation [1] in AI answers to jump to the exact highlighted Markdown source line">
+  </a>
+  <br>
+  <sub>3D concept walkthrough of citation-to-source verification · <a href="https://zheye.zmzai.cloud/en/?utm_source=github&utm_medium=readme&utm_campaign=source_check">Try the interactive 1-min browser exercise</a> or <a href="https://zheye.zmzai.cloud/zheye.mp4?v=031-45">watch the 45s desktop recording</a>.</sub>
+</p>
 
-1. Get the [latest release](https://github.com/zmzai-cloud/zheye/releases/latest) for macOS (Apple silicon, unnotarized) or Windows (x64, unsigned). Check the installer against the SHA256SUMS.txt file from that same release.
-2. Choose English in language settings (语言). Parts of onboarding and the Hangzhou travel example are in Chinese.
-3. Open a fresh test workspace. Add [field-notes.md](https://zheye.zmzai.cloud/en/field-notes.md) and create a separate draft. Editing and linking Markdown work offline.
-4. In v0.4.0, open **Appearance & Settings → AI & models**. Sign in to choose a model, or connect Ollama, LM Studio or an OpenAI-compatible service without an account. Local models are installed separately. Choose **Save and use**, then ask the workspace “What does the pilot tell us about wait times?” Your question, source paths and selected text go to that model. Use the sample before trying private material.
-5. Follow a numbered citation to the source. Twelve out of twenty stores reported shorter waits. No times were recorded, so you cannot calculate the percentage decrease in minutes. The answer may vary with your model.
+---
 
-## Help improve the English experience
+## Why Zheye?
 
-[Open an issue](https://github.com/zmzai-cloud/zheye/issues/new) with your operating system, the step where you got stuck and what you expected. Omit private notes and credentials.
+AI note tools often sound confident while quietly misquoting your own files — or lock your notes inside proprietary cloud databases. **Zheye** keeps every note as plain local `.md` files on your computer and turns every AI answer into a verifiable trail: click `[1]` to jump directly to the highlighted source paragraph before saving a single claim.
 
-[MIT license](LICENSE)
+| Feature | Zheye (Open Source) | Obsidian | NotebookLM | Logseq |
+| :--- | :--- | :--- | :--- | :--- |
+| **Open Source (MIT)** | **Yes (MIT)** | Closed-source | Closed-source | Yes (AGPL) |
+| **Plain Local Markdown Files** | **Yes — 100% local disk by default** | Yes | No (cloud upload required) | Yes (outliner-first) |
+| **Click-to-Verify AI Citations** | **Built-in `[1]` jump-to-source paragraph highlight** | Requires 3rd-party plugins | Cloud-only citations | Requires plugins |
+| **Multi-Doc Comparison (2–6 docs)** | **Native diff & conflict Q&A across notes** | Manual / plugin | Multi-source cloud Q&A | Manual |
+| **Local AI (Ollama / LM Studio)** | **Native, no account required** | Via plugins | No | Via plugins |
+| **Built-in Whiteboard & Mermaid** | **Native `/whiteboard` & Mermaid import** | Canvas / plugins | No | Built-in whiteboard |
+
+## Try It in 60 Seconds (In Browser)
+
+Open the **[one-minute source check](https://zheye.zmzai.cloud/en/?utm_source=github&utm_medium=readme&utm_campaign=source_check)**:
+1. Click citation `[1]` in the draft answer.
+2. Compare the unit in the draft against the highlighted line in the source note.
+3. Choose the supported claim and download the corrected Markdown.
+
+*The browser exercise uses fictional, scripted data — no account, model call, or file upload required.*
+
+## Try It on Your Desktop
+
+1. Download the [latest release](https://github.com/zmzai-cloud/zheye/releases/latest) for **macOS (Apple Silicon, unnotarized)** or **Windows (x64, unsigned)**. Verify the installer against `SHA256SUMS.txt` on the same release page.
+2. Open **Language settings (`语言`)** to switch to English (parts of onboarding and the Hangzhou travel sample are currently in Chinese).
+3. Open a fresh test workspace, add [field-notes.md](https://zheye.zmzai.cloud/en/field-notes.md), and create a draft. Markdown editing, `[[wiki]]` backlinks, search, and local related pages work completely offline.
+4. Open **Appearance & Settings → AI & models** (`v0.4.0+`): connect **Ollama** (`http://127.0.0.1:11434/v1`), **LM Studio** (`http://127.0.0.1:1234/v1`), or any **OpenAI-compatible endpoint** without signing in — or sign in with a ZMZAI account.
+5. Click **Save and use**, then ask the workspace: *"What does the pilot tell us about wait times?"* Follow citation `[1]` back to the source paragraph: twelve out of twenty stores reported shorter waits, while no minute counts were logged — catching unsupported percentage claims before they enter your draft.
+
+## Key Capabilities
+
+- **Block + Source Markdown Editor**: Slash menu (`/`), split preview, templates, version history, backlinks, and local-only Related Pages (zero model calls).
+- **Cited Q&A & Document Comparison**: Query the whole workspace, current note, or `@`-mention 2 to 6 Markdown documents to compare overlaps, differences, and conflicts.
+- **Topic Reports & Safe Exports**: Expand verified local answers into structured Markdown reports with source backlinks, or export clean offline HTML snapshots.
+- **Whiteboard & Diagrams**: Embed `/whiteboard` sketches and Mermaid flowcharts/sequence diagrams directly inside notes.
+- **Optional Self-Hosted Memory Sync**: Notes stay strictly local by default; opt in per page to sync with [ZMZAI Memory](https://github.com/zmzai-cloud/memory) (see [docs/MEMORY.md](docs/MEMORY.md)).
+
+## Roadmap
+
+- Complete English localization across onboarding, sample vault, and UI menus.
+- Signed & notarized macOS/Windows desktop installers.
+- Expanded citation verification for imported PDF & DOCX documents.
+- Broader local model presets and faster multi-document comparison workflows.
+
+## Build from Source & Contributing
+
+Built with **Tauri 2 + Rust + React + TypeScript**. See [README.md](README.md#开发) for local dev commands and [CONTRIBUTING.md](CONTRIBUTING.md) to report bugs or open PRs.
+
+[Open an issue](https://github.com/zmzai-cloud/zheye/issues/new) with your OS, the step where you got stuck, and what you expected (omit private notes and credentials).
+
+## License
+
+[MIT](LICENSE)
