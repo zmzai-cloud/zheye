@@ -257,6 +257,18 @@ function useSaveOnLeave() {
   }, []);
 }
 
+function WindowDragEdges() {
+  if (!isTauri()) return null;
+  return (
+    <div className="window-drag-edges" aria-hidden="true">
+      <div className="window-drag-edge is-top" data-tauri-drag-region />
+      <div className="window-drag-edge is-right" data-tauri-drag-region />
+      <div className="window-drag-edge is-bottom" data-tauri-drag-region />
+      <div className="window-drag-edge is-left" data-tauri-drag-region />
+    </div>
+  );
+}
+
 export default function App() {
   const ready = useAppStore((s) => s.ready);
   const bootError = useAppStore((s) => s.bootError);
@@ -377,6 +389,7 @@ export default function App() {
   if (spaces.length === 0) {
     return (
       <div className="app-shell app-shell-welcome">
+        <WindowDragEdges />
         <Welcome />
         <DialogLayer />
         <Toasts />
@@ -386,6 +399,7 @@ export default function App() {
 
   return (
     <div className={`app-shell${focusMode ? " is-focus-mode" : ""}`}>
+      <WindowDragEdges />
       <a className="skip-link" href="#editor-scroll">
         跳到正文
       </a>

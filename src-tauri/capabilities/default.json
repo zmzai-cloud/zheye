@@ -3,7 +3,7 @@
   "identifier": "default",
   "description": "Default 折页 window capability",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-open", "dialog:allow-save",
+  "permissions": ["core:default", "core:window:allow-start-dragging", "dialog:allow-open", "dialog:allow-save",
     { "identifier": "opener:allow-open-url", "allow": [{ "url": "https://*" }] }
   ]
 }

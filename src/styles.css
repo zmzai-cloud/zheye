@@ -10065,3 +10065,13 @@ html.is-browser body {
     }
   }
 }
+
+/* Keep the outermost pixels available for the native resize cursor. */
+.window-drag-edges { position: fixed; inset: 0; z-index: 10000; pointer-events: none; }
+.window-drag-edge { position: absolute; pointer-events: auto; }
+.window-drag-edge.is-top, .window-drag-edge.is-bottom { left: 12px; right: 12px; height: 5px; }
+.window-drag-edge.is-top { top: 3px; }
+.window-drag-edge.is-bottom { bottom: 3px; }
+.window-drag-edge.is-left, .window-drag-edge.is-right { top: 12px; bottom: 12px; width: 5px; }
+.window-drag-edge.is-left { left: 3px; }
+.window-drag-edge.is-right { right: 3px; }
