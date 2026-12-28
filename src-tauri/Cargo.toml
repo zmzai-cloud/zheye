@@ -1,6 +1,6 @@
 [package]
 name = "zheye"
-version = "0.4.0"
+version = "0.4.1"
 description = "折页 desktop app"
 authors = ["zmzai"]
 license.workspace = true
