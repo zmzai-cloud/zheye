@@ -1,0 +1,174 @@
+name: Linux x86_64 AppImage
+
+on:
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'release' }}
+
+jobs:
+  package:
+    name: Build and verify AppImage (x86_64)
+    # 宿主使用未弃用的 ubuntu-24.04，在 ubuntu:22.04 容器内构建以保持 glibc 2.35 兼容性。
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    timeout-minutes: 65
+    outputs:
+      version: ${{ steps.app.outputs.version }}
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+      RUSTUP_TOOLCHAIN: stable
+      TOME_PAT: ""
+      TOME_LOCAL_AI: "off"
+      APPIMAGE_EXTRACT_AND_RUN: "1"
+    steps:
+      # 容器镜像默认精简，先补齐构建、打包及 JS Action 运行所需工具与系统库。
+      - name: Install system dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates \
+            curl \
+            wget \
+            git \
+            xz-utils \
+            file \
+            patchelf \
+            pkg-config \
+            build-essential \
+            libxdo-dev \
+            libssl-dev \
+            libdbus-1-dev \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libfuse2 \
+            desktop-file-utils \
+            squashfs-tools
+          rm -rf /var/lib/apt/lists/*
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.5
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install Rust stable toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --component clippy
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Check application versions
+        id: app
+        run: |
+          node scripts/release.mjs check
+          version="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")"
+          tauri_version="$(node -p "JSON.parse(require('fs').readFileSync('src-tauri/tauri.conf.json','utf8')).version")"
+          desktop_version="$(cargo metadata --format-version 1 --no-deps --locked | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); const p = d.packages.find(x => x.name === 'zheye'); console.log(p ? p.version : '');")"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || [[ "$version" != "$tauri_version" ]] || [[ "$version" != "$desktop_version" ]]; then
+            echo "Invalid or inconsistent package, Tauri and desktop versions" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+      - name: Build frontend, desktop binary and AppImage
+        run: pnpm exec tauri build --ci --bundles appimage -- --locked
+
+      - name: Verify AppImage and inspect Wayland/EGL libraries
+        env:
+          VERSION: ${{ steps.app.outputs.version }}
+        run: |
+          app_bin="target/release/zheye"
+          test -x "$app_bin"
+          bin_info="$(file "$app_bin")"
+          echo "$bin_info"
+          echo "$bin_info" | grep -q 'ELF 64-bit.*x86-64'
+
+          shopt -s nullglob
+          appimages=(target/release/bundle/appimage/*.AppImage)
+          if [[ "${#appimages[@]}" -ne 1 ]]; then
+            echo "Expected exactly 1 AppImage, found ${#appimages[@]}" >&2
+            exit 1
+          fi
+          src_img="${appimages[0]}"
+          test -s "$src_img"
+
+          name="Zheye-${VERSION}-Linux-x86_64.AppImage"
+          mkdir -p linux-artifacts
+          cp "$src_img" "linux-artifacts/$name"
+          chmod +x "linux-artifacts/$name"
+          (cd linux-artifacts && sha256sum "$name" > "$name.sha256")
+          cat "linux-artifacts/$name.sha256"
+
+          # 解包校验二进制、桌面入口、图标与是否过度打包了 libwayland/libdbus。
+          inspect_dir="$(mktemp -d)"
+          trap 'rm -rf "$inspect_dir"' EXIT
+          (cd "$inspect_dir" && "$GITHUB_WORKSPACE/linux-artifacts/$name" --appimage-extract >/dev/null)
+          test -x "$inspect_dir/squashfs-root/usr/bin/zheye"
+          ls -la "$inspect_dir/squashfs-root/"
+          find "$inspect_dir/squashfs-root" -maxdepth 2 -name '*.desktop' -print -exec cat {} + -exec desktop-file-validate {} +
+          echo "=== Bundled Wayland/EGL/DBus libraries ==="
+          find "$inspect_dir/squashfs-root/usr/lib" -maxdepth 2 \( -name '*wayland*' -o -name '*EGL*' -o -name '*dbus*' \) -print || true
+          echo "=== Linked libraries of zheye ==="
+          ldd "$app_bin" | grep -E 'webkit|gtk|dbus|wayland|ssl|crypto' || true
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Zheye-${{ steps.app.outputs.version }}-Linux-x86_64
+          path: linux-artifacts/
+          compression-level: 0
+          if-no-files-found: error
+
+  release-asset:
+    name: Upload AppImage to GitHub Release
+    needs: package
+    if: github.event_name == 'release' && github.repository == 'zmzai-cloud/zheye'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    steps:
+      - name: Download built AppImage artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Zheye-${{ needs.package.outputs.version }}-Linux-x86_64
+          path: linux-artifacts
+      - name: Verify release tag matches application version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          if [[ "$TAG" != "v$VERSION" ]]; then
+            echo "Release tag $TAG does not match version v$VERSION" >&2
+            exit 1
+          fi
+      - name: Upload assets to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" linux-artifacts/* --clobber

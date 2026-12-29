@@ -35,3 +35,7 @@ objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSNotification", "NSOperation", "NSString", "block2"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSView", "NSButton", "NSWindow", "NSControl", "NSResponder"] }
+
+# Linux 使用同步 Secret Service（libdbus）+ 纯 Rust 加密后端，避免在 Tokio 运行时内死锁并持久化到 GNOME Keyring/KWallet。
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
