@@ -147,9 +147,106 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+  smoke:
+    name: Smoke-test AppImage on Ubuntu 24.04 (Xvfb)
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      APPIMAGE_EXTRACT_AND_RUN: "1"
+      TOME_PAT: ""
+      TOME_LOCAL_AI: "off"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      # 仅安装虚拟显示与 D-Bus 会话工具，不安装任何编译期 -dev 包，模拟干净 Linux 桌面运行环境。
+      - name: Install Xvfb and D-Bus session tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb dbus-x11
+
+      - name: Download built AppImage artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Zheye-${{ needs.package.outputs.version }}-Linux-x86_64
+          path: linux-artifacts
+
+      - name: Launch AppImage and verify first-run vault, DB and IPC
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          set -euo pipefail
+          name="Zheye-${VERSION}-Linux-x86_64.AppImage"
+          (cd linux-artifacts && sha256sum -c "$name.sha256")
+          appimage="$PWD/linux-artifacts/$name"
+          chmod +x "$appimage"
+
+          home_dir="$(mktemp -d)"
+          log_file="$(mktemp)"
+          trap 'rm -rf "$home_dir" "$log_file"' EXIT
+
+          # 在独立虚拟 X11 与 D-Bus 会话中真实启动 AppImage。
+          ZHEYE_HOME="$home_dir" xvfb-run -a -s "-screen 0 1280x820x24" \
+            dbus-run-session -- "$appimage" >"$log_file" 2>&1 &
+          app_pid=$!
+
+          ready=0
+          for i in $(seq 1 60); do
+            if ! kill -0 "$app_pid" 2>/dev/null; then
+              echo "AppImage exited prematurely during startup" >&2
+              cat "$log_file" >&2
+              exit 1
+            fi
+            if [[ -f "$home_dir/spaces.json" && -f "$home_dir/prefs.json" && -f "$home_dir/tome.db" && -f "$home_dir/agent-ipc.json" && -S "$home_dir/ipc.sock" ]]; then
+              ready=1
+              break
+            fi
+            sleep 0.5
+          done
+
+          if [[ "$ready" -ne 1 ]]; then
+            echo "Timed out waiting for Zheye first-run artifacts in $home_dir" >&2
+            ls -la "$home_dir" >&2 || true
+            cat "$log_file" >&2 || true
+            kill "$app_pid" 2>/dev/null || true
+            exit 1
+          fi
+
+          # 校验首启创建的示例空间、中文笔记与 IPC 元数据。
+          test -f "$home_dir/Spaces/杭州旅行示例/西湖的清晨.md"
+          node -e '
+            const fs = require("fs");
+            const dir = process.argv[1];
+            const spaces = JSON.parse(fs.readFileSync(dir + "/spaces.json", "utf8"));
+            if (!Array.isArray(spaces.spaces) || spaces.spaces.length < 1) {
+              throw new Error("Expected at least one sample space");
+            }
+            const ipc = JSON.parse(fs.readFileSync(dir + "/agent-ipc.json", "utf8"));
+            if (!ipc.addr || !ipc.token) {
+              throw new Error("Invalid agent-ipc.json metadata");
+            }
+            console.log("Verified sample space:", spaces.spaces[0].name, "and IPC socket:", ipc.addr);
+          ' "$home_dir"
+
+          # 进程继续稳定运行 2 秒，排除启动后延迟崩溃。
+          sleep 2
+          if ! kill -0 "$app_pid" 2>/dev/null; then
+            echo "AppImage crashed shortly after startup" >&2
+            cat "$log_file" >&2
+            exit 1
+          fi
+
+          # 结束虚拟会话进程并打印运行日志摘要。
+          kill -TERM "$app_pid" 2>/dev/null || true
+          wait "$app_pid" 2>/dev/null || true
+          echo "=== AppImage runtime log ==="
+          cat "$log_file" || true
+
   release-asset:
     name: Upload AppImage to GitHub Release
-    needs: package
+    needs: [package, smoke]
     if: github.event_name == 'release' && github.repository == 'zmzai-cloud/zheye'
     runs-on: ubuntu-24.04
     permissions:
