@@ -2,7 +2,6 @@
   "productName": "Zheye",
   "identifier": "cloud.zmzai.zheye",
   "app": {
-    "macOSPrivateApi": false,
     "windows": [
       {
         "label": "main",
