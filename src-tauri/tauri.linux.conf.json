@@ -23,7 +23,7 @@
       "icons/128x128@2x.png",
       "icons/icon.png"
     ],
-    "category": "Office",
+    "category": "Productivity",
     "shortDescription": "Local-first personal wiki with an AI memory brain",
     "linux": {
       "appimage": {
