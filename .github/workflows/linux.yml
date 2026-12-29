@@ -161,11 +161,17 @@ jobs:
       TOME_LOCAL_AI: "off"
       LIBGL_ALWAYS_SOFTWARE: "1"
     steps:
-      # 仅安装虚拟显示与 D-Bus 会话工具，不安装任何编译期 -dev 包，模拟干净 Linux 桌面运行环境。
-      - name: Install Xvfb and D-Bus session tools
+      # 仅安装虚拟显示、D-Bus 会话与桌面基础 Mesa/EGL/Wayland 运行时库（不安装任何 -dev 或 webkit2gtk 包），模拟干净 Linux 桌面宿主机。
+      - name: Install Xvfb, D-Bus and base desktop GL/Wayland runtime
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb dbus-x11
+          sudo apt-get install -y --no-install-recommends \
+            xvfb \
+            dbus-x11 \
+            libegl1 \
+            libgl1 \
+            libgl1-mesa-dri \
+            libwayland-client0
 
       - name: Download built AppImage artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
