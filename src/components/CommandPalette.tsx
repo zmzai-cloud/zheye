@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Command, CornerDownLeft, FileText, Search, SquareStack } from "lucide-react";
+import { Columns2, Command, CornerDownLeft, FileText, Search, SquareStack } from "lucide-react";
 
 import { ipc, pickFolder } from "../lib/ipc";
 import { getEditorSelection } from "../lib/editorBridge";
@@ -8,7 +8,7 @@ import { displayName } from "../lib/markdown";
 import { useT } from "../lib/i18n";
 import { isImeComposing } from "../lib/keyboard";
 import { exportCurrentDocx, exportCurrentHtml, printCurrentPage } from "../lib/exportActions";
-import { useAppStore } from "../store/app";
+import { openBeside, useAppStore } from "../store/app";
 import type { SearchHit, TreeNode } from "../lib/types";
 
 interface PaletteItem {
@@ -40,6 +40,8 @@ function useDebounced<T>(value: T, delay: number): T {
 
 export function CommandPalette() {
   const open = useAppStore((s) => s.paletteOpen);
+  const forSplit = useAppStore((s) => s.paletteForSplit);
+  const panes = useAppStore((s) => s.panes);
   const setOpen = useAppStore((s) => s.setPaletteOpen);
   const activeSpaceId = useAppStore((s) => s.activeSpaceId);
   const tree = useAppStore((s) => s.tree);
@@ -65,7 +67,7 @@ export function CommandPalette() {
     keyboardNav.current = false;
     inputRef.current?.focus({ preventScroll: true });
     inputRef.current?.select();
-  }, [open]);
+  }, [open, forSplit]);
 
   useEffect(() => {
     if (!open || !paletteSeed) return;
@@ -77,12 +79,12 @@ export function CommandPalette() {
   useEffect(() => {
     if (!open) return;
     const q = debouncedQuery;
-    if (!activeSpaceId || q.length < 2) {
+    const seq = ++requestSeq.current;
+    if (forSplit || !activeSpaceId || q.length < 2) {
       setHits([]);
       setSearching(false);
       return;
     }
-    const seq = ++requestSeq.current;
     setSearching(true);
     ipc
       .searchQuery(activeSpaceId, q, 8)
@@ -96,12 +98,31 @@ export function CommandPalette() {
       .finally(() => {
         if (seq === requestSeq.current) setSearching(false);
       });
-  }, [open, debouncedQuery, activeSpaceId]);
+  }, [open, forSplit, debouncedQuery, activeSpaceId]);
 
   const items = useMemo<PaletteItem[]>(() => {
     if (!open) return [];
     const store = useAppStore.getState();
     const q = query.trim().toLowerCase();
+    if (forSplit) {
+      const recent = prefs.recentPages.filter((entry) => entry.spaceId === activeSpaceId);
+      const rank = new Map(recent.map((entry, i) => [entry.path, i]));
+      const openPaths = new Set(panes.map((pane) => pane.path));
+      // Offer a different note first, followed by already visible files.
+      const order = (path: string) => openPaths.has(path)
+        ? recent.length + (path === currentPath ? 2 : 1)
+        : rank.get(path) ?? recent.length;
+      return flattenPages(tree)
+        .filter(({ path }) => path.toLowerCase().includes(q))
+        .sort((a, b) => order(a.path) - order(b.path))
+        .map<PaletteItem>(({ path, name }) => ({
+          id: `split-${path}`,
+          kind: "page",
+          title: displayName(name),
+          subtitle: path === currentPath ? "当前文件 · 并排查看" : openPaths.has(path) ? "切换到已打开的分屏" : path,
+          run: () => void openBeside(path),
+        }));
+    }
     const commands: Array<{
       id: string;
       title: string;
@@ -269,7 +290,7 @@ export function CommandPalette() {
       {
         id: "cmd-mindmap",
         title: "文档思维导图",
-        subtitle: "M4",
+        subtitle: "在右侧展开",
         keywords: "mindmap mind map outline 思维导图 导图 脑图",
         run: () => store.setMindMapOpen(true),
       },
@@ -346,6 +367,13 @@ export function CommandPalette() {
         subtitle: "⇧⌘M",
         keywords: "source markdown code 源码 模式 markdown",
         run: () => store.toggleSourceMode(),
+      },
+      {
+        id: "cmd-split-file",
+        title: "文件分屏",
+        subtitle: "选择另一篇笔记",
+        keywords: "split file pane 分屏 并排 左右 打开文件",
+        run: () => store.setPaletteOpen(true, true),
       },
       {
         id: "cmd-split-add",
@@ -469,7 +497,7 @@ export function CommandPalette() {
       return [...recent, ...commandItems.slice(0, 6)];
     }
     return [...nameMatches, ...hitItems, ...commandItems, ...spaceItems];
-  }, [open, query, tree, hits, spaces, activeSpaceId, prefs.recentPages, currentPath, t]);
+  }, [open, forSplit, panes, query, tree, hits, spaces, activeSpaceId, prefs.recentPages, currentPath, t]);
 
   useEffect(() => {
     setSelected(0);
@@ -527,13 +555,15 @@ export function CommandPalette() {
         if (event.target === event.currentTarget) setOpen(false);
       }}
     >
-      <div className="palette" role="dialog" aria-modal="true" aria-label={t("命令栏")}>
+      <div className="palette" role="dialog" aria-modal="true" aria-label={forSplit ? "文件分屏" : t("命令栏")}>
         <div className="palette-input-row">
-          <Search size={17} className="palette-search-icon" />
+          {forSplit ? (
+            <span className="palette-split-label"><Columns2 size={16} />文件分屏</span>
+          ) : <Search size={17} className="palette-search-icon" />}
           <input
             ref={inputRef}
             value={query}
-            placeholder={t("搜索页面、内容或命令…")}
+            placeholder={forSplit ? "搜索当前空间的文件名或路径…" : t("搜索页面、内容或命令…")}
             onChange={(event) => setQuery(event.target.value)}
             spellCheck={false}
           />
@@ -543,7 +573,7 @@ export function CommandPalette() {
         <div className="palette-results" role="listbox">
           {items.length === 0 ? (
             <div className="palette-empty">
-              {query.trim().length < 2
+              {forSplit ? "没有找到匹配的文件" : query.trim().length < 2
                 ? t("没有找到匹配的页面或命令")
                 : t("没有找到结果")}
             </div>
@@ -595,7 +625,7 @@ export function CommandPalette() {
           )}
         </div>
         <div className="palette-footer">
-          {activeSpaceId && (
+          {!forSplit && activeSpaceId && (
             <button type="button" className="memory-launch" onClick={() => {
               setOpen(false);
               openMemoryBrowser({ query: query.trim() });
@@ -606,7 +636,7 @@ export function CommandPalette() {
             <kbd>↓</kbd> 选择
           </span>
           <span>
-            <kbd>↵</kbd> 打开
+            <kbd>↵</kbd> {forSplit ? "在右侧打开" : "打开"}
           </span>
           <span>
             <kbd>esc</kbd> 关闭

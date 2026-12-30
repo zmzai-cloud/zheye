@@ -81,7 +81,7 @@ export function PageFooter() {
     const attempt = () => {
       const current = useAppStore.getState();
       if (current.activeSpaceId !== activeSpaceId || current.page?.path !== path) return;
-      const root = document.querySelector(".tome-prose") as HTMLElement | null;
+      const root = document.querySelector<HTMLElement>("#editor-scroll .tome-prose");
       if (root) {
         const range = findRangeForText(root, snippet);
         if (range) {

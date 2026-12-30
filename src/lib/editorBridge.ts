@@ -25,7 +25,8 @@ let applyAiResultFn:
 let applyAgentWriteFn:
   | ((content: string, mode: "overwrite" | "append") => boolean)
   | null = null;
-let getDocumentTreeFn: (() => MindMapNode) | null = null;
+let getDocumentTreeFn: (() => MindMapNode | null) | null = null;
+let revealMindMapNodeFn: ((node: MindMapNode) => void) | null = null;
 let getEditorJsonFn: (() => unknown) | null = null;
 let insertImageFn: ((src: string, alt: string) => boolean) | null = null;
 let insertQuoteFn: ((excerpt: string, attribution: string) => boolean) | null = null;
@@ -54,7 +55,8 @@ export function setEditorBridge(bridge: {
     expected: string,
   ) => boolean;
   applyAgentWrite: (content: string, mode: "overwrite" | "append") => boolean;
-  getDocumentTree: () => MindMapNode;
+  getDocumentTree: () => MindMapNode | null;
+  revealMindMapNode: (node: MindMapNode) => void;
   getEditorJson: () => unknown;
   insertImage: (src: string, alt: string) => boolean;
   insertQuote: (excerpt: string, attribution: string) => boolean;
@@ -68,9 +70,11 @@ export function setEditorBridge(bridge: {
   applyAiResultFn = bridge.applyAiResult;
   applyAgentWriteFn = bridge.applyAgentWrite;
   getDocumentTreeFn = bridge.getDocumentTree;
+  revealMindMapNodeFn = bridge.revealMindMapNode;
   getEditorJsonFn = bridge.getEditorJson;
   insertImageFn = bridge.insertImage;
   insertQuoteFn = bridge.insertQuote;
+  emitDocumentTreeChange();
 }
 
 export function clearEditorBridge() {
@@ -83,9 +87,11 @@ export function clearEditorBridge() {
   applyAiResultFn = null;
   applyAgentWriteFn = null;
   getDocumentTreeFn = null;
+  revealMindMapNodeFn = null;
   getEditorJsonFn = null;
   insertImageFn = null;
   insertQuoteFn = null;
+  emitDocumentTreeChange();
 }
 
 export function getEditorMarkdown(): string | null {
@@ -128,6 +134,10 @@ export function applyAgentWrite(content: string, mode: "overwrite" | "append"): 
 
 export function getDocumentTree(): MindMapNode | null {
   return getDocumentTreeFn ? getDocumentTreeFn() : null;
+}
+
+export function revealMindMapNode(node: MindMapNode): void {
+  revealMindMapNodeFn?.(node);
 }
 
 export function subscribeDocumentTree(listener: () => void): () => void {

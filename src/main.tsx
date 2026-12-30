@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 
 import { isMacPlatform } from "./lib/shortcuts";
 import App from "./App";
+import { FinderPdfPreview } from "./components/FinderPdfPreview";
 import "./styles.css";
 import { isTauri } from "./lib/ipc";
 
@@ -15,5 +16,6 @@ if (!isTauri()) {
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <App />
+    {isTauri() && isMacPlatform() && <FinderPdfPreview />}
   </StrictMode>,
 );

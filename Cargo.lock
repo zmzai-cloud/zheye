@@ -5707,7 +5707,7 @@ dependencies = [
 
 [[package]]
 name = "zheye"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -5715,6 +5715,8 @@ dependencies = [
  "notify",
  "objc2",
  "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation",
  "pulldown-cmark",
  "reqwest 0.12.28",
@@ -5732,7 +5734,7 @@ dependencies = [
 
 [[package]]
 name = "zheye-cli"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "keyring",
  "serde",
@@ -5744,7 +5746,7 @@ dependencies = [
 
 [[package]]
 name = "zheye-core"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
  "encoding_rs",

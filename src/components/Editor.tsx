@@ -9,7 +9,7 @@ import {
   type Editor,
   type NodeViewProps,
 } from "@tiptap/react";
-import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 import { closeHistory } from "@tiptap/pm/history";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
@@ -59,6 +59,7 @@ import {
 import { ipc, pickImageFiles } from "../lib/ipc";
 import { imageFilesFromData, tsvToTableHtml } from "../lib/clipboard";
 import { isImeComposing } from "../lib/keyboard";
+import { handleNativeSelectStart, handleScopedSelectAll } from "../lib/selectAll";
 import {
   countWords,
   displayName,
@@ -66,7 +67,7 @@ import {
   prepareMarkdownForEditor,
   splitFrontmatter,
 } from "../lib/markdown";
-import type { TreeNode } from "../lib/types";
+import type { PageContent, TreeNode } from "../lib/types";
 import { useAppStore, type MenuItem, type OutlineItem } from "../store/app";
 import { MermaidDiagram } from "./MermaidDiagram";
 import { EditorMinimap } from "./EditorMinimap";
@@ -105,7 +106,9 @@ function ImageNodeView({ node, selected, editor }: NodeViewProps) {
   const [preview, setPreview] = useState<HTMLImageElement | null>(null);
   const [assetTick, setAssetTick] = useState(0);
   const activeSpaceId = useAppStore((s) => s.activeSpaceId);
-  const pagePath = useAppStore((s) => s.page?.path ?? null);
+  const attrs = editor.options.editorProps.attributes;
+  const documentPath = typeof attrs === "function" ? undefined : attrs?.["data-page-path"];
+  const pagePath = useAppStore((s) => documentPath ?? s.page?.path ?? null);
   const openWhiteboard = useAppStore((s) => s.openWhiteboard);
   const isWhiteboard = src.toLowerCase().endsWith(".excalidraw.svg");
   const darkBoard = useDrawingTheme(isWhiteboard) === "dark" && isWhiteboard;
@@ -250,7 +253,7 @@ function replaceEditorDocument(
   }
 }
 
-function CodeBlockView({ node, updateAttributes }: NodeViewProps) {
+function CodeBlockView({ node, updateAttributes, editor, getPos }: NodeViewProps) {
   const [copied, setCopied] = useState(false);
   const [mermaidEditing, setMermaidEditing] = useState(false);
   const language = typeof node.attrs.language === "string" ? node.attrs.language : "";
@@ -259,6 +262,17 @@ function CodeBlockView({ node, updateAttributes }: NodeViewProps) {
   const [showHtml, setShowHtml] = useState(false);
   const htmlPreview = language === "html" && showHtml;
   const hideSource = (isMermaid && !mermaidEditing) || htmlPreview;
+  const focusSource = useRef(false);
+  useLayoutEffect(() => {
+    if (!focusSource.current || hideSource) return;
+    focusSource.current = false;
+    const pos = getPos();
+    if (pos == null || editor.isDestroyed || !editor.isEditable) return;
+    // The toolbar prevents mousedown focus. Move the caret into the newly
+    // visible source before a keyboard command can reach the previous block.
+    editor.commands.setTextSelection(pos + 1);
+    editor.view.focus();
+  }, [hideSource, editor, getPos]);
   const previewDoc = useMemo(() => {
     if (!htmlPreview) return "";
     const template = document.createElement("template");
@@ -320,7 +334,10 @@ function CodeBlockView({ node, updateAttributes }: NodeViewProps) {
         </button>
         {language === "html" && (
           <button type="button" className="code-mermaid-btn" onMouseDown={event => event.preventDefault()}
-            onClick={() => setShowHtml(value => !value)}>
+            onClick={() => {
+              focusSource.current = htmlPreview;
+              setShowHtml(value => !value);
+            }}>
             {htmlPreview ? "编辑源码" : "预览 HTML"}
           </button>
         )}
@@ -329,7 +346,10 @@ function CodeBlockView({ node, updateAttributes }: NodeViewProps) {
             type="button"
             className="code-mermaid-btn"
             onMouseDown={(event) => event.preventDefault()}
-            onClick={() => setMermaidEditing((value) => !value)}
+            onClick={() => {
+              focusSource.current = !mermaidEditing;
+              setMermaidEditing((value) => !value);
+            }}
           >
             {mermaidEditing ? "完成预览" : "编辑源码"}
           </button>
@@ -966,14 +986,18 @@ function convertBlock(editor: Editor, topPos: number, kind: string) {
   }
 }
 
-export function PageEditor() {
-  const pageVersion = useAppStore((s) => s.page?.version ?? -1);
-  const pagePath = useAppStore((s) => s.page?.path ?? "");
-  const readOnly = useAppStore((s) =>
-    s.page ? Boolean(s.readonlyPaths[s.page.path]) : false,
-  );
+export function PageEditor({ preview, onActivate }: {
+  preview?: Pick<PageContent, "content" | "hash" | "path">;
+  onActivate?: () => void;
+}) {
+  const inactive = Boolean(preview);
+  const pageVersion = useAppStore((s) => inactive ? -1 : s.page?.version ?? -1);
+  const pagePath = useAppStore((s) => preview?.path ?? s.page?.path ?? "");
+  const pageHash = useAppStore((s) => preview?.hash ?? s.page?.hash);
+  const spaceId = useAppStore((s) => s.activeSpaceId);
+  const readOnly = useAppStore((s) => inactive || Boolean(s.readonlyPaths[pagePath]));
   const writing = useAppStore((s) => Boolean(s.aiWrite || s.whiteboard));
-  const sourceMode = useAppStore((s) => s.sourceMode);
+  const sourceMode = useAppStore((s) => !inactive && s.sourceMode);
   const minimap = useAppStore((s) => s.prefs.minimap);
   const markDirty = useAppStore((s) => s.markDirty);
   const setStats = useAppStore((s) => s.setStats);
@@ -982,6 +1006,8 @@ export function PageEditor() {
 
   const frontmatterRef = useRef("");
   const loadedVersionRef = useRef(-1);
+  const loadedFile = useRef<{ spaceId: string | null; path: string; hash: string } | null>(null);
+  const pendingCaret = useRef<number | null>(null);
   const statsTimerRef = useRef<number | null>(null);
   const editorRef = useRef<Editor | null>(null);
   const slashRef = useRef<SlashState | null>(null);
@@ -1304,19 +1330,18 @@ export function PageEditor() {
       const path = useAppStore.getState().page?.path;
       if (!path) return;
       const run = () => {
+        statsTimerRef.current = null;
+        if (editor.isDestroyed || editorRef.current !== editor || (sourceModeRef.current && !immediate)) return;
         const info = computeDocInfo(editor, displayName(path));
         setStats(info.title, info.wordCount);
         setOutline(info.outline);
+        // Rebuild a visible map on the same cadence as the outline. Page loads
+        // and exiting source mode bypass this debounce and emit no Tiptap update.
+        emitDocumentTreeChange();
       };
-      if (immediate) {
-        run();
-        return;
-      }
       if (statsTimerRef.current) window.clearTimeout(statsTimerRef.current);
-      statsTimerRef.current = window.setTimeout(() => {
-        statsTimerRef.current = null;
-        run();
-      }, 120);
+      if (immediate) run();
+      else statsTimerRef.current = window.setTimeout(run, 120);
     },
     [setOutline, setStats],
   );
@@ -1351,7 +1376,8 @@ export function PageEditor() {
 
   const updateBubble = useCallback((editor: Editor) => {
     const { selection } = editor.state;
-    if (selection.empty || ("node" in selection && selection.$from.nodeAfter?.type.name === "image")) {
+    const inSource = selection.$from.sameParent(selection.$to) && selection.$from.parent.type.name === "codeBlock";
+    if (selection.empty || inSource || ("node" in selection && selection.$from.nodeAfter?.type.name === "image")) {
       setBubble(null);
       return;
     }
@@ -1388,13 +1414,17 @@ export function PageEditor() {
 
   const editor = useEditor({
     extensions: editorExtensions,
+    editable: !readOnly,
     editorProps: {
       attributes: {
-        class: "tome-prose",
+        class: inactive ? "tome-prose pane-preview-prose" : "tome-prose",
+        "data-page-path": pagePath,
         spellcheck: "false",
       },
-      handleKeyDown: (_view, event) => {
+      handleDOMEvents: { selectstart: handleNativeSelectStart },
+      handleKeyDown: (view, event) => {
         if (isImeComposing(event)) return false;
+        if (handleScopedSelectAll(view, event)) return true;
         const current = slashRef.current;
         if (current && current.commands.length) {
           const { commands, index, child } = current;
@@ -1454,7 +1484,7 @@ export function PageEditor() {
         return true;
       },
       handleDrop: (view, event, _slice, moved) => {
-        if (moved) return false;
+        if (moved || !view.editable) return false;
         const files = imageFilesFromData(event.dataTransfer);
         if (files.length === 0 || !editorRef.current) return false;
         event.preventDefault();
@@ -1465,10 +1495,12 @@ export function PageEditor() {
     },
   });
 
-  editorRef.current = editor;
+  editorRef.current = inactive ? null : editor;
 
-  useEffect(() => {
-    if (!editor) return;
+  useLayoutEffect(() => {
+    if (!editor || inactive) return;
+    let mappedDocument: Editor["state"]["doc"] | undefined;
+    let mapHighlight: Animation | undefined;
     setEditorBridge({
       getMarkdown: () =>
         sourceModeRef.current
@@ -1671,11 +1703,37 @@ export function PageEditor() {
         }
       },
       getDocumentTree: () => {
-        const state = useAppStore.getState();
-        return buildMindMapTree(
-          editor.getJSON(),
-          state.pageStats.title || displayName(state.page?.path ?? ""),
-        );
+        const { page } = useAppStore.getState();
+        if (editor.isDestroyed || sourceModeRef.current || loadedVersionRef.current !== page?.version) return null;
+        mappedDocument = editor.state.doc;
+        return buildMindMapTree(editor.getJSON(), displayName(page.path));
+      },
+      revealMindMapNode: ({ blockIndex }) => {
+        if (editor.isDestroyed || sourceModeRef.current ||
+            loadedVersionRef.current !== useAppStore.getState().page?.version) return;
+        const { doc } = editor.state;
+        const reduce = reducedMotion().matches;
+        const behavior = reduce ? "instant" : "smooth";
+        const scroller = editor.view.dom.closest<HTMLElement>(".editor-scroll");
+        mapHighlight?.cancel();
+        if (blockIndex === undefined) {
+          scroller?.scrollTo({ top: 0, behavior });
+          return;
+        }
+        // Do not move the selection or guess by text. Ignore a stale block if an
+        // edit changed its position while the next tree update was pending.
+        const block = doc.maybeChild(blockIndex);
+        if (!block || block !== mappedDocument?.maybeChild(blockIndex)) return;
+        const pos = doc.resolve(0).posAtIndex(blockIndex);
+        const target = editor.view.nodeDOM(pos);
+        if (!(target instanceof HTMLElement) || !target.isConnected) return;
+        const tall = scroller && target.offsetHeight > scroller.clientHeight;
+        target.scrollIntoView({ block: tall ? "start" : "center", inline: "nearest", behavior });
+        mapHighlight = target.animate([
+          { backgroundColor: "var(--accent-soft)" },
+          { backgroundColor: "var(--accent-soft)", offset: 0.6 },
+          { backgroundColor: reduce ? "var(--accent-soft)" : "transparent" },
+        ], { duration: 1350, id: "mindmap-target" });
       },
       getEditorJson: () => editor.getJSON(),
       insertQuote: (excerpt, attribution) => {
@@ -1697,10 +1755,13 @@ export function PageEditor() {
         }
       },
     });
-    return () => clearEditorBridge();
-  }, [editor]);
+    return () => {
+      mapHighlight?.cancel();
+      clearEditorBridge();
+    };
+  }, [editor, inactive]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!editor) return;
     editor.setEditable(!readOnly, false);
     if (readOnly) {
@@ -1713,6 +1774,8 @@ export function PageEditor() {
 
   const handleSourceChange = useCallback(
     (text: string) => {
+      // CodeMirror echoes programmatic value replacements during pane switches.
+      if (text === sourceTextRef.current || loadedVersionRef.current !== useAppStore.getState().page?.version) return;
       sourceTextRef.current = text;
       setSourceText(text);
       markDirty();
@@ -1730,10 +1793,11 @@ export function PageEditor() {
   );
 
   useLayoutEffect(() => {
-    if (!editor) return;
+    if (!editor || inactive) return;
     if (sourceMode) {
       const markdown = joinFrontmatter(frontmatterRef.current, serializeMarkdown(editor));
       sourceModeRef.current = true;
+      emitDocumentTreeChange();
       sourceTextRef.current = markdown;
       setSourceText(markdown);
       setSlash(null);
@@ -1755,58 +1819,77 @@ export function PageEditor() {
       }
       refreshStats(editor, true);
     }
-  }, [editor, sourceMode, refreshStats]);
+  }, [editor, inactive, sourceMode, refreshStats]);
 
   useEffect(() => {
     if (!editor || sourceMode || readOnly || writing) return;
     return trackCaret(editor.view.dom);
   }, [editor, sourceMode, readOnly, writing, pageVersion]);
 
-  // Load content into the editor whenever the store asks for a (re)load.
-  useEffect(() => {
-    if (!editor || pageVersion < 0) return;
-    if (loadedVersionRef.current === pageVersion) return;
-    const page = useAppStore.getState().page;
-    if (!page) return;
+  // Each pane owns one live ProseMirror view. A focus change must not parse or
+  // replace an unchanged document, or it loses its scroll anchor, images and undo.
+  useLayoutEffect(() => {
+    if (!editor) return;
+    const state = useAppStore.getState();
+    const page = preview ?? state.page;
+    if (!page || (!preview && state.page?.version !== pageVersion)) return;
+    const previous = loadedFile.current;
+    const sameFile = previous?.spaceId === spaceId && previous.path === page.path;
+    const entering = loadedVersionRef.current < 0;
+    loadedFile.current = { spaceId, path: page.path, hash: page.hash };
+
+    // A save can change the hash or follow a renamed title without changing
+    // the editable document. The store bumps version only on a real load.
+    if (!preview && loadedVersionRef.current === pageVersion) return;
+    const fromSource = Boolean(preview && sourceModeRef.current);
+    if (preview) sourceModeRef.current = false;
     loadedVersionRef.current = pageVersion;
-    const selectTitle = useAppStore.getState().selectNewTitle;
-    if (selectTitle) useAppStore.setState({ selectNewTitle: false });
-    const { frontmatter, body } = splitFrontmatter(page.content);
-    frontmatterRef.current = frontmatter;
-    // WebKit can anchor the empty editor's paragraph below the new heading.
-    // Keep an existing top position without resetting a reader's scroll on reload.
-    const scroller = editor.view.dom.closest<HTMLElement>(".editor-scroll");
-    const wasAtTop = scroller?.scrollTop === 0;
-    replaceEditorDocument(editor, body.length > 0 ? prepareMarkdownForEditor(body) : "", {
-      history: false,
-      emitUpdate: false,
-    });
-    try {
-      const first = editor.state.doc.firstChild;
-      if (selectTitle && !sourceModeRef.current && editor.isEditable && first?.type.name === "heading") {
-        editor.commands.setTextSelection({ from: 1, to: 1 + first.content.size });
-        editor.view.focus();
-      } else {
-        editor.commands.setTextSelection(1);
-      }
-    } catch {
-      // documents starting with an atom node keep their default selection
+    const keepView = sameFile && previous.hash === page.hash && !fromSource && (entering || inactive);
+    const scroller = editor.view.dom.closest<HTMLElement>(".editor-scroll, .pane-preview-scroll");
+    const atTop = scroller?.scrollTop === 0;
+    if (!keepView) {
+      pendingCaret.current = null;
+      const { frontmatter, body } = splitFrontmatter(page.content);
+      frontmatterRef.current = frontmatter;
+      replaceEditorDocument(editor, body ? prepareMarkdownForEditor(body) : "", {
+        history: false,
+        emitUpdate: false,
+      });
+      if (atTop && scroller) scroller.scrollTop = 0;
     }
-    if (scroller && wasAtTop && scroller.scrollTop > 0) scroller.scrollTop = 0;
+    if (preview) return;
+
+    const selectTitle = state.selectNewTitle;
+    if (selectTitle) useAppStore.setState({ selectNewTitle: false });
+    const caret = pendingCaret.current;
+    pendingCaret.current = null;
+    const first = editor.state.doc.firstChild;
+    if (selectTitle && !sourceModeRef.current && editor.isEditable && first?.type.name === "heading") {
+      editor.commands.setTextSelection({ from: 1, to: 1 + first.content.size });
+      editor.view.focus();
+    } else if (keepView && editor.isEditable && !sourceModeRef.current) {
+      if (caret != null) {
+        const { doc, tr } = editor.state;
+        editor.view.dispatch(tr.setSelection(TextSelection.near(doc.resolve(caret))));
+      }
+      editor.view.focus();
+    } else if (!keepView && first?.inlineContent) {
+      editor.commands.setTextSelection(1);
+    }
     if (sourceModeRef.current) {
       sourceTextRef.current = page.content;
       setSourceText(page.content);
     }
     refreshStats(editor, true);
-  }, [editor, pageVersion, refreshStats]);
+  }, [editor, pageVersion, pagePath, pageHash, spaceId, preview, inactive, refreshStats]);
 
-  useEffect(() => {
-    if (!editor) return;
+  useLayoutEffect(() => {
+    if (!editor || inactive) return;
     const handleUpdate = () => {
+      if (!editor.isEditable || editorRef.current !== editor) return;
       markDirty();
       refreshStats(editor);
       updateSlash(editor);
-      emitDocumentTreeChange();
     };
     const handleSelection = () => {
       updateSlash(editor);
@@ -1848,7 +1931,7 @@ export function PageEditor() {
       editor.off("selectionUpdate", handleSelection);
       editor.off("blur", handleBlur);
     };
-  }, [editor, markDirty, refreshStats, updateBubble, updateSlash]);
+  }, [editor, inactive, markDirty, refreshStats, updateBubble, updateSlash]);
 
   useEffect(() => {
     return () => {
@@ -1858,7 +1941,7 @@ export function PageEditor() {
   }, []);
 
   useEffect(() => {
-    if (!editor) return;
+    if (!editor || inactive) return;
     const scrollEl = document.getElementById("editor-scroll");
     const onScroll = () => {
       setBlockHandle(null);
@@ -1870,7 +1953,7 @@ export function PageEditor() {
       scrollEl?.removeEventListener("scroll", onScroll);
       window.removeEventListener("resize", onScroll);
     };
-  }, [editor, updateBubble]);
+  }, [editor, inactive, updateBubble]);
 
   useEffect(() => {
     const onDragEnd = () => {
@@ -1896,7 +1979,19 @@ export function PageEditor() {
 
   return (
     <div
-      className={`editor-root${readOnly ? " is-readonly" : ""}${sourceMode ? " is-source-mode" : ""}`}
+      className={inactive ? "pane-preview-editor" : `editor-root${readOnly ? " is-readonly" : ""}${sourceMode ? " is-source-mode" : ""}`}
+      onMouseDownCapture={inactive ? (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      } : undefined}
+      onClickCapture={inactive ? (event) => {
+        // Consume the first click before a link or checkbox can act in another file.
+        event.preventDefault();
+        event.stopPropagation();
+        pendingCaret.current = editor.view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos ?? null;
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        onActivate?.();
+      } : undefined}
       onKeyDownCapture={(event) => {
         if (event.key !== " " || isImeComposing(event) || readOnly || sourceMode || reducedMotion().matches) return;
         const { $from, empty } = editor.state.selection;
@@ -1925,7 +2020,7 @@ export function PageEditor() {
       onDropCapture={handleBlockDrop}
     >
       <EditorContent editor={editor} />
-      {minimap && !sourceMode && <EditorMinimap editor={editor} />}
+      {minimap && !sourceMode && !inactive && <EditorMinimap editor={editor} />}
       {sourceMode && (
         <Suspense fallback={<div className="editor-loading" role="status">正在加载源码编辑器…</div>}>
           <SourceEditor

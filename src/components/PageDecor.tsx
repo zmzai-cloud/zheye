@@ -12,8 +12,8 @@ function parsePercent(value: string | undefined): number {
   return Math.min(100, Math.max(0, parsed));
 }
 
-export function PageDecor() {
-  const page = useAppStore((state) => state.page);
+export function PageDecor({ preview }: { preview?: { path: string; content: string } }) {
+  const page = useAppStore((state) => preview ?? state.page);
   const spaceId = useAppStore((state) => state.activeSpaceId);
   const setPageCustomizeOpen = useAppStore((state) => state.setPageCustomizeOpen);
   const setPageMeta = useAppStore((state) => state.setPageMeta);
@@ -68,7 +68,7 @@ export function PageDecor() {
 
   if (!icon && !cover) return null;
 
-  const canCrop = isCard && Boolean(coverSrc) && !isGradient;
+  const canCrop = !preview && isCard && Boolean(coverSrc) && !isGradient;
   const commitCrop = () => {
     const next = cropRef.current;
     if (Math.round(next.x) === metaX && Math.round(next.y) === metaY) return;
@@ -76,12 +76,12 @@ export function PageDecor() {
   };
 
   return (
-    <div className={`page-decor${isCard ? " is-card" : ""}`}>
+    <div className={`page-decor${isCard ? " is-card" : ""}`} inert={Boolean(preview)}>
       {cover && (
         <button
           type="button"
           className={`page-cover${isGradient ? ` cover-${cover}` : ""}${canCrop ? " is-croppable" : ""}${dragging ? " is-dragging" : ""}`}
-          title={
+          title={preview ? undefined :
             canCrop
               ? "拖动调整卡片封面裁切，点击更换封面"
               : "更换封面"
@@ -138,6 +138,7 @@ export function PageDecor() {
             setDragging(false);
           }}
           onClick={() => {
+            if (preview) return;
             if (suppressClickRef.current) {
               suppressClickRef.current = false;
               return;
@@ -165,8 +166,8 @@ export function PageDecor() {
         <button
           type="button"
           className={`page-icon${cover ? " has-cover" : ""}`}
-          title="更换页面图标"
-          onClick={() => setPageCustomizeOpen(true)}
+          title={preview ? undefined : "更换页面图标"}
+          onClick={preview ? undefined : () => setPageCustomizeOpen(true)}
         >
           {icon}
         </button>

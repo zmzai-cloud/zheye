@@ -15,6 +15,8 @@ export interface MindMapNode {
   text: string;
   preview: string;
   level?: number;
+  /** Top-level ProseMirror index, including blocks omitted from the map. */
+  blockIndex?: number;
   children: MindMapNode[];
 }
 
@@ -61,29 +63,36 @@ function listItems(node: JsonNode): string[] {
  * Build a mind-map tree from a Tiptap JSON document. Headings define sections
  * (nested by level); other top-level blocks attach to the active section.
  */
-export function buildMindMapTree(json: unknown, title: string): MindMapNode {
-  let seq = 0;
-  const nextId = () => `mm-${++seq}`;
+export function buildMindMapTree(json: unknown, fallbackTitle: string): MindMapNode {
+  const blocks = (json as JsonNode | null)?.content ?? [];
+  // Promote the title only when the other sections all belong under it.
+  // Multiple H1s must remain siblings even when the first matches the filename.
+  const isH1 = (block: JsonNode) => block.type === "heading" && Number(block.attrs?.level ?? 1) === 1;
+  const heading = blocks.length && isH1(blocks[0]) &&
+    !blocks.some((block, index) => index > 0 && isH1(block) && nodeText(block).trim())
+    ? nodeText(blocks[0]).trim() : "";
+  const title = heading || fallbackTitle.trim() || "未命名文档";
   const root: MindMapNode = {
     id: "root",
     kind: "root",
-    text: title.trim() || "未命名文档",
-    preview: title.trim() || "未命名文档",
+    text: title,
+    preview: title,
+    blockIndex: heading ? 0 : undefined,
     children: [],
   };
-  const doc = (json ?? {}) as JsonNode;
-  const blocks = doc.content ?? [];
   const stack: MindMapNode[] = [];
   const parentFor = () => (stack.length > 0 ? stack[stack.length - 1] : root);
 
-  for (const block of blocks) {
+  for (let blockIndex = heading ? 1 : 0; blockIndex < blocks.length; blockIndex++) {
+    const block = blocks[blockIndex];
+    const source = { id: `mm-${blockIndex + 1}`, blockIndex };
     const type = block.type ?? "";
     if (type === "heading") {
       const level = Math.min(3, Math.max(1, Number(block.attrs?.level ?? 1)));
       const text = nodeText(block).trim();
       if (!text) continue;
       const node: MindMapNode = {
-        id: nextId(),
+        ...source,
         kind: "heading",
         text,
         preview: text,
@@ -101,7 +110,7 @@ export function buildMindMapTree(json: unknown, title: string): MindMapNode {
       const text = nodeText(block).trim();
       if (!text) continue;
       const node: MindMapNode = {
-        id: nextId(),
+        ...source,
         kind: hasImage(block) ? "image" : "paragraph",
         text: truncate(text, 56),
         preview: text,
@@ -116,7 +125,7 @@ export function buildMindMapTree(json: unknown, title: string): MindMapNode {
       const language = String(block.attrs?.language ?? "").trim();
       const first = text.split("\n")[0] ?? "";
       parentFor().children.push({
-        id: nextId(),
+        ...source,
         kind: "code",
         text: `${language ? `${language} · ` : ""}${truncate(first, 40)}`,
         preview: text,
@@ -131,7 +140,7 @@ export function buildMindMapTree(json: unknown, title: string): MindMapNode {
         .flatMap((row) => (row.content ?? []).map((cell) => truncate(nodeText(cell), 40)))
         .filter(Boolean);
       parentFor().children.push({
-        id: nextId(),
+        ...source,
         kind: "table",
         text: `表格 ${rows.length}×${cols}`,
         preview: cells.join(" · "),
@@ -143,7 +152,7 @@ export function buildMindMapTree(json: unknown, title: string): MindMapNode {
       const items = listItems(block);
       if (items.length === 0) continue;
       parentFor().children.push({
-        id: nextId(),
+        ...source,
         kind: "list",
         text: truncate(`列表 · ${items[0]}`, 52),
         preview: items.map((item, index) => `${index + 1}. ${item}`).join("\n"),
@@ -155,7 +164,7 @@ export function buildMindMapTree(json: unknown, title: string): MindMapNode {
       const text = nodeText(block).trim();
       if (!text) continue;
       parentFor().children.push({
-        id: nextId(),
+        ...source,
         kind: "quote",
         text: truncate(text, 52),
         preview: text,
@@ -166,7 +175,7 @@ export function buildMindMapTree(json: unknown, title: string): MindMapNode {
     if (type === "detailsBlock") {
       const summary = String(block.attrs?.summary ?? "折叠内容");
       parentFor().children.push({
-        id: nextId(),
+        ...source,
         kind: "other",
         text: truncate(summary, 52),
         preview: `${summary}\n\n${safeDecode(block.attrs?.content)}`,
@@ -176,7 +185,7 @@ export function buildMindMapTree(json: unknown, title: string): MindMapNode {
     }
     if (type === "columnsBlock") {
       parentFor().children.push({
-        id: nextId(),
+        ...source,
         kind: "other",
         text: "分栏",
         preview: `${safeDecode(block.attrs?.left)}\n\n${safeDecode(block.attrs?.right)}`,
@@ -188,7 +197,7 @@ export function buildMindMapTree(json: unknown, title: string): MindMapNode {
     const text = nodeText(block).trim();
     if (!text) continue;
     parentFor().children.push({
-      id: nextId(),
+      ...source,
       kind: type === "image" ? "image" : "other",
       text: truncate(text, 52),
       preview: text,

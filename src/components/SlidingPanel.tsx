@@ -27,9 +27,11 @@ export function SlidingPanel({ open, side, children }: {
     if (running.current) {
       running.current.reverse();
     } else {
-      const overlay = getComputedStyle(panel).position === "absolute";
-      const property = overlay ? "transform" : side === "left" ? "marginLeft" : "marginRight";
-      const hidden = overlay ? "translateX(100%)" : `-${panel.offsetWidth}px`;
+      const style = getComputedStyle(panel);
+      const overlay = style.position === "absolute";
+      const stacked = style.getPropertyValue("--stacked-panel").trim() === "1";
+      const property = overlay ? "transform" : stacked ? "marginBottom" : side === "left" ? "marginLeft" : "marginRight";
+      const hidden = overlay ? "translateX(100%)" : `-${stacked ? panel.offsetHeight : panel.offsetWidth}px`;
       const shown = overlay ? "translateX(0)" : "0px";
       const frames = [
         { [property]: hidden, opacity: 0.25 },

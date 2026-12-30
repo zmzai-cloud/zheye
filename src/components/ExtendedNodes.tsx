@@ -17,6 +17,7 @@ import "katex/dist/katex.min.css";
 
 import { prepareMarkdownForEditor } from "../lib/markdown";
 import { isImeComposing } from "../lib/keyboard";
+import { handleNativeSelectStart, handleScopedSelectAll } from "../lib/selectAll";
 import { useAppStore } from "../store/app";
 import { CardEmbedView } from "./CardEmbed";
 
@@ -339,6 +340,8 @@ function NestedMarkdownEditor({
   const editor = useEditor({
     extensions: nestedExtensions,
     editorProps: {
+      handleDOMEvents: { selectstart: handleNativeSelectStart },
+      handleKeyDown: handleScopedSelectAll,
       attributes: {
         class: "tome-prose nested-prose",
         "aria-label": label,
@@ -351,10 +354,12 @@ function NestedMarkdownEditor({
   useEffect(() => {
     if (!editor) return;
     lastRef.current = value;
-    editor.commands.setContent(value ? prepareMarkdownForEditor(value) : "", {
+    // Loading an existing column or details block must not become the first
+    // undo step when the user immediately selects and replaces its contents.
+    editor.chain().setMeta("addToHistory", false).setContent(value ? prepareMarkdownForEditor(value) : "", {
       contentType: "markdown",
       emitUpdate: false,
-    });
+    }).run();
     const onUpdate = () => {
       const markdown = serializeMarkdown(editor);
       lastRef.current = markdown;
@@ -391,10 +396,10 @@ function NestedMarkdownEditor({
     if (!editor) return;
     if (value === lastRef.current) return;
     lastRef.current = value;
-    editor.commands.setContent(value ? prepareMarkdownForEditor(value) : "", {
+    editor.chain().setMeta("addToHistory", false).setContent(value ? prepareMarkdownForEditor(value) : "", {
       contentType: "markdown",
       emitUpdate: false,
-    });
+    }).run();
   }, [editor, value]);
 
   if (!editor) {

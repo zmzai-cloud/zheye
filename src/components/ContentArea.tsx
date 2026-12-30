@@ -5,7 +5,10 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 
 import {
   ArrowLeft,
   ArrowRight,
+  Columns2,
+  FileText,
   ListTree,
+  Network,
   Plus,
   Search,
   SlidersHorizontal,
@@ -21,12 +24,13 @@ import { isImeComposing } from "../lib/keyboard";
 import { useAppStore, type MenuItem } from "../store/app";
 import type { PageError, TreeNode } from "../lib/types";
 import { AiPanel } from "./AiPanel";
+import { MindMapPanel } from "./MindMapPanel";
 import { PageEditor } from "./Editor";
 import { DatabaseView } from "./DatabaseView";
 import { exportCurrentDocx, exportCurrentHtml, printCurrentPage } from "../lib/exportActions";
 import { PageFooter } from "./PageFooter";
 import { PageDecor } from "./PageDecor";
-import { PanePreviewCard } from "./PanePreview";
+import { DocumentPane } from "./PanePreview";
 
 function flattenPages(nodes: TreeNode[]): TreeNode[] {
   const out: TreeNode[] = [];
@@ -49,6 +53,8 @@ function Toolbar() {
   const pageStats = useAppStore((s) => s.pageStats);
   const outlineOpen = useAppStore((s) => s.outlineOpen);
   const setOutlineOpen = useAppStore((s) => s.setOutlineOpen);
+  const mindMapOpen = useAppStore((s) => s.mindMapOpen);
+  const setMindMapOpen = useAppStore((s) => s.setMindMapOpen);
   const pageWidth = useAppStore((s) => s.pageWidth);
   const cyclePageWidth = useAppStore((s) => s.cyclePageWidth);
   const spaces = useAppStore((s) => s.spaces);
@@ -87,6 +93,7 @@ function Toolbar() {
   const title = pageStats.title || displayName(page.path);
   const status = page.saving ? "保存中…" : page.dirty ? "未保存" : "已保存";
   const readOnly = Boolean(readonlyPaths[page.path]);
+  const canMap = !sourceMode && !page.path.toLowerCase().endsWith(".db.md");
 
   const openTools = (event: React.MouseEvent<HTMLElement>) => {
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
@@ -101,7 +108,13 @@ function Toolbar() {
         onSelect: () => cyclePageWidth(),
       },
       {
+        label: "文件分屏…",
+        disabled: panes.length >= 4,
+        onSelect: () => setPaletteOpen(true, true),
+      },
+      {
         label: "添加分屏 (⌃⇧=)",
+        hint: "当前页",
         disabled: panes.length >= 4,
         onSelect: () => void addPane(),
       },
@@ -138,8 +151,9 @@ function Toolbar() {
       },
       { label: "", separator: true },
       {
-        label: "文档思维导图",
-        onSelect: () => useAppStore.getState().setMindMapOpen(true),
+        label: mindMapOpen && canMap ? "关闭思维导图" : "文档思维导图",
+        disabled: !canMap,
+        onSelect: () => setMindMapOpen(!mindMapOpen),
       },
       {
         label: "重新从磁盘载入",
@@ -214,6 +228,7 @@ function Toolbar() {
           title="打开命令栏 (⌘K)"
           onClick={() => setPaletteOpen(true)}
         >
+          {panes.length > 1 && <FileText size={14} className="pane-file-icon" />}
           {space && <span className="crumb-space">{space.name}</span>}
           {folderParts.map((part, index) => (
             <span key={`${part}-${index}`} className="crumb-part">
@@ -230,7 +245,7 @@ function Toolbar() {
       <div className="toolbar-right">
         <button
           type="button"
-          className="icon-btn"
+          className="icon-btn toolbar-search"
           title="搜索与命令 (⌘K)"
           onClick={() => setPaletteOpen(true)}
         >
@@ -246,13 +261,38 @@ function Toolbar() {
         </span>
         <button
           type="button"
-          className={`icon-btn${outlineOpen ? " is-active" : ""}`}
+          className="icon-btn"
+          data-split-toggle
+          title={panes.length >= 4 ? "最多同时打开 4 个分屏" : "文件分屏 · 选择文件在右侧打开"}
+          aria-label="文件分屏"
+          aria-haspopup="dialog"
+          disabled={panes.length >= 4}
+          onClick={() => setPaletteOpen(true, true)}
+        >
+          <Columns2 size={16} />
+        </button>
+        <button
+          type="button"
+          className={`icon-btn${outlineOpen && !(canMap && mindMapOpen) ? " is-active" : ""}`}
           data-outline-toggle
           title="目录 (⇧⌘O)"
           onClick={() => setOutlineOpen(!outlineOpen)}
         >
           <ListTree size={16} />
         </button>
+        {canMap && (
+          <button
+            type="button"
+            className={`icon-btn${mindMapOpen ? " is-active" : ""}`}
+            data-mindmap-toggle
+            title={mindMapOpen ? "关闭思维导图" : "在右侧展开思维导图"}
+            aria-label="思维导图"
+            aria-expanded={mindMapOpen}
+            onClick={() => setMindMapOpen(!mindMapOpen)}
+          >
+            <Network size={16} />
+          </button>
+        )}
         <button
           type="button"
           className={`toolbar-ai-btn${aiOpen ? " is-active" : ""}`}
@@ -273,6 +313,12 @@ function Toolbar() {
           <SlidersHorizontal size={15} />
           <span>工具</span>
         </button>
+        {panes.length > 1 && activePaneId && (
+          <button className="icon-btn pane-close-btn" type="button" title="关闭当前分屏 (⌃⇧−)"
+            onClick={() => void closePane(activePaneId)}>
+            <X size={14} />
+          </button>
+        )}
       </div>
     </header>
   );
@@ -411,7 +457,7 @@ function FindBar() {
   }, []);
 
   useEffect(() => {
-    const root = document.querySelector<HTMLElement>(".tome-prose");
+    const root = document.querySelector<HTMLElement>("#editor-scroll .tome-prose");
     if (!root) return;
     const found = collectMatches(root, query);
     setMatches(found);
@@ -657,9 +703,10 @@ function SplitDivider({
   containerRef: React.RefObject<HTMLDivElement | null>;
 }) {
   const [dragging, setDragging] = useState(false);
+  const percent = useAppStore((s) => Math.round(s.panes.slice(0, index).reduce((total, pane) => total + pane.size, 0) * 100));
+  const drag = useRef<((x: number) => void) | null>(null);
 
-  const onMouseDown = (event: React.MouseEvent) => {
-    event.preventDefault();
+  const resize = (startX: number, persist: boolean) => {
     const container = containerRef.current;
     if (!container) return;
     const panes = useAppStore.getState().panes;
@@ -667,17 +714,14 @@ function SplitDivider({
     const rect = container.getBoundingClientRect();
     const totalGap = (panes.length - 1) * 10;
     const totalWidth = Math.max(1, rect.width - totalGap);
-    const rawSizes = panes.map((pane) => (pane.size > 0 ? pane.size : 1));
-    const sum = rawSizes.reduce((acc, value) => acc + value, 0) || 1;
-    const startSizes = rawSizes.map((value) => value / sum);
-    const startX = event.clientX;
+    const startSizes = panes.map((pane) => pane.size);
     const leftIndex = index - 1;
     const rightIndex = index;
     const pairSum = startSizes[leftIndex] + startSizes[rightIndex];
     const minFraction = Math.min(pairSum / 2, 200 / totalWidth);
 
-    const onMove = (move: MouseEvent) => {
-      const delta = (move.clientX - startX) / totalWidth;
+    return (x: number) => {
+      const delta = (x - startX) / totalWidth;
       const next = [...startSizes];
       let left = Math.min(
         pairSum - minFraction,
@@ -690,19 +734,8 @@ function SplitDivider({
       }
       next[leftIndex] = left;
       next[rightIndex] = right;
-      useAppStore.getState().setPaneSizes(next);
+      useAppStore.getState().setPaneSizes(next, persist);
     };
-    const onUp = () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-      setDragging(false);
-      useAppStore
-        .getState()
-        .setPaneSizes(useAppStore.getState().panes.map((pane) => pane.size), true);
-    };
-    setDragging(true);
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
   };
 
   const onDoubleClick = () => {
@@ -715,7 +748,32 @@ function SplitDivider({
   return (
     <div
       className={`split-divider${dragging ? " is-dragging" : ""}`}
-      onMouseDown={onMouseDown}
+      tabIndex={0}
+      aria-label="调整分屏宽度"
+      aria-valuenow={percent}
+      onPointerDown={(event) => {
+        if (event.button !== 0 || !event.isPrimary) return;
+        event.preventDefault();
+        event.currentTarget.setPointerCapture(event.pointerId);
+        drag.current = resize(event.clientX, false) ?? null;
+        setDragging(true);
+      }}
+      onPointerMove={(event) => {
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) drag.current?.(event.clientX);
+      }}
+      onLostPointerCapture={() => {
+        drag.current = null;
+        setDragging(false);
+        const state = useAppStore.getState();
+        state.setPaneSizes(state.panes.map((pane) => pane.size));
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") onDoubleClick();
+        else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+          resize(0, true)?.(event.key === "ArrowLeft" ? -24 : 24);
+        } else return;
+        event.preventDefault();
+      }}
       onDoubleClick={onDoubleClick}
       title="拖动调整宽度，双击均分"
       role="separator"
@@ -733,13 +791,14 @@ export function ContentArea() {
   const page = useAppStore((s) => s.page);
   const pageError = useAppStore((s) => s.pageError);
   const OutlineOpen = useAppStore((s) => s.outlineOpen);
+  const mapOpen = useAppStore((s) => s.mindMapOpen && !s.sourceMode && !s.focusMode
+    && !!s.page && !s.page.path.toLowerCase().endsWith(".db.md"));
   const outline = useAppStore((s) => s.outline);
   const pageWidth = useAppStore((s) => s.pageWidth);
   const findOpen = useAppStore((s) => s.findOpen);
   const aiOpen = useAppStore((s) => s.aiOpen);
   const panes = useAppStore((s) => s.panes);
   const activePaneId = useAppStore((s) => s.activePaneId);
-  const activatePane = useAppStore((s) => s.activatePane);
   const closePane = useAppStore((s) => s.closePane);
   const addPane = useAppStore((s) => s.addPane);
   const openPageInPane = useAppStore((s) => s.openPageInPane);
@@ -747,17 +806,23 @@ export function ContentArea() {
   const [dropTarget, setDropTarget] = useState<SplitDropTarget>(null);
 
   const outlinePanel = (
-    <SlidingPanel open={OutlineOpen && outline.length > 0} side="right"><OutlinePanel /></SlidingPanel>
+    <SlidingPanel open={OutlineOpen && outline.length > 0 && !mapOpen} side="right"><OutlinePanel /></SlidingPanel>
   );
-  const assistantPanel = <SlidingPanel open={aiOpen} side="right"><AiPanel /></SlidingPanel>;
-  const lastDocument = useRef<{ path: string; version: number } | null>(null);
+  const sidePanels = (
+    <>
+      <SlidingPanel open={mapOpen} side="right"><MindMapPanel /></SlidingPanel>
+      <SlidingPanel open={aiOpen} side="right"><AiPanel /></SlidingPanel>
+    </>
+  );
+  const lastDocument = useRef<{ path: string; version: number; pane: string | null } | null>(null);
   const path = page?.path;
   const version = page?.version;
   useLayoutEffect(() => {
     const previous = lastDocument.current;
-    lastDocument.current = path && version != null ? { path, version } : null;
+    lastDocument.current = path && version != null ? { path, version, pane: activePaneId } : null;
     // Saving, renaming and reloading the same note should leave the paper still.
-    if (!previous || !path || previous.path === path || previous.version === version) return;
+    if (!previous || !path || previous.pane !== activePaneId ||
+        previous.path === path || previous.version === version) return;
     const sheet = document.getElementById("editor-scroll");
     if (!sheet) return;
     sheet.scrollTop = 0;
@@ -775,7 +840,7 @@ export function ContentArea() {
       sheet.removeEventListener("pointerdown", stop);
       stop();
     };
-  }, [path, version]);
+  }, [path, version, activePaneId]);
 
   const isPageDrag = (event: React.DragEvent) =>
     event.dataTransfer.types.includes("application/x-tome-page");
@@ -784,11 +849,10 @@ export function ContentArea() {
     const container = workspaceRef.current;
     if (!container) return null;
     const rect = container.getBoundingClientRect();
-    if (event.clientX <= rect.left + 36) {
-      return panes.length >= 4 ? null : { kind: "edge", side: "left" };
-    }
-    if (event.clientX >= rect.right - 36) {
-      return panes.length >= 4 ? null : { kind: "edge", side: "right" };
+    if (panes.length < 4) {
+      const edge = Math.min(240, rect.width * 0.25 / panes.length);
+      if (event.clientX <= rect.left + edge) return { kind: "edge", side: "left" };
+      if (event.clientX >= rect.right - edge) return { kind: "edge", side: "right" };
     }
     const el = document
       .elementFromPoint(event.clientX, event.clientY)
@@ -867,13 +931,13 @@ export function ContentArea() {
             {page?.path.toLowerCase().endsWith(".db.md") ? <DatabaseView /> : <PageEditor />}
             <PageFooter />
           </div>
-          {assistantPanel}
+          {sidePanels}
           {findOpen && <FindBar />}
         </div>
       </section>
     ) : (
       <section className="content-card content-card-empty">
-        <div className="content-body"><EmptyContent />{assistantPanel}</div>
+        <div className="content-body"><EmptyContent />{sidePanels}</div>
       </section>
     );
   }
@@ -887,7 +951,9 @@ export function ContentArea() {
       onDragLeave={handleDragLeave}
     >
       {dropTarget?.kind === "edge" && (
-        <div className={`split-drop-edge is-${dropTarget.side}`} />
+        <div className={`split-drop-edge is-${dropTarget.side}`} style={{ width: `${100 / (panes.length + 1)}%` }}>
+          <span><Columns2 size={16} />在{dropTarget.side === "left" ? "左" : "右"}侧分屏打开</span>
+        </div>
       )}
       {panes.map((pane, index) => {
         const isActive = pane.id === activePaneId;
@@ -901,47 +967,34 @@ export function ContentArea() {
               data-pane-id={pane.id}
               style={{ flexGrow: pane.size, flexBasis: 0 }}
             >
-              {isActive ? (
-                page ? (
-                  <section
-                    className={`content-card${panes.length > 1 ? " is-split-active" : ""}`}
-                  >
-                    <Toolbar />
-                    <TravelGuide />
-                    <div className="content-body">
-                      {panes.length === 1 && outlinePanel}
-                      <div
-                        className={`editor-scroll width-${pageWidth}`}
-                        id="editor-scroll"
-                      >
-                        <PageDecor />
-                        {page?.path.toLowerCase().endsWith(".db.md") ? (
-                          <DatabaseView />
-                        ) : (
-                          <PageEditor />
-                        )}
-                        <PageFooter />
-                      </div>
-                      {assistantPanel}
-                      {findOpen && <FindBar />}
-                    </div>
-                  </section>
-                ) : (
-                  <section
-                    className={`content-card content-card-empty${panes.length > 1 ? " is-split-active" : ""}`}
-                  >
-                    <div className="content-body">
-                      {pageError ? <PageErrorState error={pageError} /> : <EmptyContent />}
-                      {assistantPanel}
-                    </div>
-                  </section>
-                )
+              {isActive && !page ? (
+                <section
+                  className={`content-card content-card-empty${panes.length > 1 ? " is-split-active" : ""}`}
+                >
+                  {panes.length > 1 && (
+                    <header className="pane-preview-head" data-tauri-drag-region>
+                      <button type="button" className="pane-preview-title"
+                        onClick={() => useAppStore.getState().setPaletteOpen(true)}>
+                        <Search size={14} />选择文件
+                      </button>
+                      <button type="button" className="icon-btn pane-close-btn" title="关闭当前分屏"
+                        onClick={() => void closePane(pane.id)}><X size={14} /></button>
+                    </header>
+                  )}
+                  <div className="content-body">
+                    {pageError ? <PageErrorState error={pageError} /> : <EmptyContent />}
+                    {sidePanels}
+                  </div>
+                </section>
               ) : (
-                <PanePreviewCard
+                <DocumentPane
                   pane={pane}
-                  panesCount={panes.length}
-                  onActivate={() => void activatePane(pane.id)}
-                  onClose={() => void closePane(pane.id)}
+                  active={isActive}
+                  split={panes.length > 1}
+                  toolbar={<Toolbar />}
+                  guide={<TravelGuide />}
+                  outline={panes.length === 1 && outlinePanel}
+                  panels={<>{sidePanels}{findOpen && <FindBar />}</>}
                 />
               )}
             </div>

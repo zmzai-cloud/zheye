@@ -255,6 +255,7 @@ interface AppStore {
   findOpen: boolean;
   findSeed: string;
   paletteOpen: boolean;
+  paletteForSplit: boolean;
   paletteSeed: string;
   prefs: Prefs;
   sidebarWidth: number;
@@ -446,7 +447,7 @@ interface AppStore {
   toggleExpanded: (path: string) => void;
   setStats: (title: string, wordCount: WordCount) => void;
   setOutline: (outline: OutlineItem[]) => void;
-  setPaletteOpen: (open: boolean) => void;
+  setPaletteOpen: (open: boolean, forSplit?: boolean) => void;
   openPaletteWithQuery: (query: string) => void;
   setFindOpen: (open: boolean) => void;
   setOutlineOpen: (open: boolean) => void;
@@ -475,7 +476,8 @@ let draftTimer: ReturnType<typeof setTimeout> | null = null;
 const missingNoticePaths = new Set<string>();
 const pendingVaultRefreshes = new Set<string>();
 let prefsTimer: ReturnType<typeof setTimeout> | null = null;
-let layoutTimer: ReturnType<typeof setTimeout> | null = null;
+const layoutTimers = new Map<string, ReturnType<typeof setTimeout>>();
+let paneNavigation = 0;
 let toastSeq = 0;
 let paneSeq = 0;
 
@@ -585,23 +587,18 @@ function localDateParts(): { date: string; time: string } {
 }
 
 function persistLayoutSoon() {
-  if (layoutTimer) clearTimeout(layoutTimer);
-  layoutTimer = setTimeout(() => {
-    layoutTimer = null;
-    const state = useAppStore.getState();
-    const spaceId = state.activeSpaceId;
-    if (!spaceId || state.panes.length === 0) return;
-    void ipc
-      .spaceSetLayout(spaceId, {
-        panes: state.panes.map((pane) => ({
-          id: pane.id,
-          path: pane.path,
-          size: pane.size,
-        })),
-        activePaneId: state.activePaneId,
-      })
-      .catch(() => {});
-  }, 250);
+  const { activeSpaceId: spaceId, panes, activePaneId, spaces } = useAppStore.getState();
+  if (!spaceId || !panes.length) return;
+  const layout = { panes, activePaneId };
+  // 空间切换可能早于防抖写盘。先更新本地布局，并按空间分别保存快照。
+  useAppStore.setState({
+    spaces: spaces.map((space) => space.id === spaceId ? { ...space, layout } : space),
+  });
+  clearTimeout(layoutTimers.get(spaceId));
+  layoutTimers.set(spaceId, setTimeout(() => {
+    layoutTimers.delete(spaceId);
+    void ipc.spaceSetLayout(spaceId, layout).catch(() => {});
+  }, 250));
 }
 
 function flattenPages(nodes: TreeNode[]): TreeNode[] {
@@ -712,20 +709,81 @@ function rememberRecent(path: string, title: string) {
   state.updatePrefs({ recentPages });
 }
 
-async function loadPageIntoActivePane(
-  path: string,
-  opts?: OpenPageOptions,
-): Promise<boolean> {
-  const state = useAppStore.getState();
-  const spaceId = state.activeSpaceId;
-  if (!spaceId) return false;
+interface PaneTarget {
+  panes: PaneInfo[];
+  activePaneId: string;
+}
+
+export function openBeside(path: string) {
+  const { panes, activePaneId, addPane } = useAppStore.getState();
+  const index = panes.findIndex((pane) => pane.id === activePaneId);
+  return addPane(path, index < 0 ? undefined : index + 1);
+}
+
+function paneForFile(state: AppStore, path: string, id = state.activePaneId): PaneTarget | undefined {
+  if (!state.panes.length) {
+    const activePaneId = nextPaneId();
+    return { panes: [{ id: activePaneId, path, size: 1 }], activePaneId };
+  }
+  const target = state.panes.find((pane) => pane.id === id);
+  if (!target) return;
+  const existing = target.path === path ? target : state.panes.find((pane) => pane.path === path);
+  if (existing) return { panes: state.panes, activePaneId: existing.id };
+  return {
+    panes: state.panes.map((pane) => pane === target ? { ...pane, path } : pane),
+    activePaneId: target.id,
+  };
+}
+
+// 保存可能跟随标题改名，故保存后才计算目标。读取期间保留旧编辑器，
+// 新页面、布局与焦点一次提交，避免将旧内容绑定到新文件。
+async function navigatePane(
+  resolve: (state: AppStore) => PaneTarget | undefined,
+  opts: OpenPageOptions = { skipHistory: true },
+): Promise<boolean | undefined> {
+  const start = useAppStore.getState();
+  const spaceId = start.activeSpaceId;
+  if (!spaceId) return;
+  const request = ++paneNavigation;
+  await start.flushSave();
+  const before = useAppStore.getState();
+  if (request !== paneNavigation || before.activeSpaceId !== spaceId ||
+      before.page?.dirty || opts.ifCurrent?.() === false) return;
+  const next = resolve(before);
+  if (!next) return;
+  const { panes, activePaneId } = next;
+  const target = panes.find((pane) => pane.id === activePaneId);
+  if (!target) return;
+  const path = target.path;
+  if (!path) {
+    editSeq += 1;
+    useAppStore.setState({
+      ...next,
+      page: null,
+      pageError: null,
+      selectNewTitle: false,
+      outline: [],
+      pageStats: { title: "", wordCount: { cjk: 0, words: 0, total: 0 } },
+    });
+    persistLayoutSoon();
+    return true;
+  }
+  if (path === before.page?.path) {
+    useAppStore.setState({ ...next, pageError: null });
+    persistLayoutSoon();
+    return true;
+  }
+  const stillCurrent = (current: AppStore) =>
+    request === paneNavigation && current.activeSpaceId === spaceId &&
+    current.activePaneId === before.activePaneId && current.panes === before.panes &&
+    current.page === before.page && opts.ifCurrent?.() !== false;
   try {
     const page = await ipc.vaultRead(spaceId, path);
     const current = useAppStore.getState();
-    if (current.activeSpaceId !== spaceId || opts?.ifCurrent?.() === false) return false;
+    if (!stillCurrent(current)) return;
     let back = current.backStack;
     let forward = current.forwardStack;
-    if (!opts?.skipHistory && current.page && current.page.path !== page.path) {
+    if (!opts.skipHistory && current.page && activePaneId === current.activePaneId && current.page.path !== page.path) {
       back = [...back, current.page.path].slice(-50);
       forward = [];
     }
@@ -733,17 +791,6 @@ async function loadPageIntoActivePane(
     const parts = page.path.split("/");
     for (let i = 1; i < parts.length; i += 1) {
       expanded[parts.slice(0, i).join("/")] = true;
-    }
-    let panes = current.panes;
-    let activePaneId = current.activePaneId;
-    if (!activePaneId || !panes.some((pane) => pane.id === activePaneId)) {
-      const id = nextPaneId();
-      panes = [{ id, path: page.path, size: 1 }];
-      activePaneId = id;
-    } else {
-      panes = panes.map((pane) =>
-        pane.id === activePaneId ? { ...pane, path: page.path } : pane,
-      );
     }
     editSeq += 1;
     useAppStore.setState({
@@ -765,7 +812,9 @@ async function loadPageIntoActivePane(
       backStack: back,
       forwardStack: forward,
       expanded,
-      panes,
+      panes: page.path === path ? panes : panes.map((pane) =>
+        pane.id === activePaneId ? { ...pane, path: page.path } : pane,
+      ),
       activePaneId,
       pageError: null,
     });
@@ -777,7 +826,8 @@ async function loadPageIntoActivePane(
   } catch (error) {
     const payload = await isIpcError(error);
     const current = useAppStore.getState();
-    if (current.page) {
+    if (!stillCurrent(current)) return;
+    if (current.page || current.activePaneId !== activePaneId) {
       current.toast(payload?.message ?? "打开页面失败", "error");
     } else {
       useAppStore.setState({
@@ -966,6 +1016,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   findOpen: false,
   findSeed: "",
   paletteOpen: false,
+  paletteForSplit: false,
   paletteSeed: "",
   prefs: {
     version: 1,
@@ -1164,10 +1215,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
       }
       const activePane = panes.find((pane) => pane.id === activePaneId);
       if (activePane?.path) {
-        const loaded = await loadPageIntoActivePane(activePane.path, {
-          skipHistory: true,
-        });
-        if (loaded) return;
+        const loaded = await navigatePane(() => ({ panes, activePaneId }));
+        if (loaded !== false) return;
+      } else if (panes.length > 1) {
+        // 保留主动新建的空分屏，不用最近页面填充或抢走焦点。
+        return;
       }
       const recent = get().prefs.recentPages.find(
         (r) => r.spaceId === spaceId && treeHasPath(tree, r.path),
@@ -1203,7 +1255,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         if (get().activeSpaceId !== entry.id) return;
         await get().openPage(first);
         if (get().activeSpaceId !== entry.id || get().page?.path !== first) return;
-        set({ focusMode: false, sourceMode: false, aiOpen: false, findOpen: false });
+        set({ focusMode: false, sourceMode: false, aiOpen: false, mindMapOpen: false, findOpen: false });
         if (get().sidebarCollapsed) get().toggleSidebar();
         get().updatePrefs({ guide: { spaceId: entry.id, step: 1 } });
       } catch (error) {
@@ -1235,7 +1287,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   switchSpace: async (spaceId) => {
     if (get().activeSpaceId === spaceId) return;
+    const request = ++paneNavigation;
     await get().flushSave();
+    if (request !== paneNavigation || get().page?.dirty) return;
     set({
       page: null,
       tree: [],
@@ -1263,135 +1317,64 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   openPage: async (path, opts) => {
-    const state = get();
-    const spaceId = state.activeSpaceId;
-    if (!spaceId) return;
-    if (state.page?.path === path) return;
-    if (state.pageError) set({ pageError: null });
-    await get().flushSave();
-    if (opts?.ifCurrent?.() === false) return;
-    const before = get();
-    const otherPane = before.panes.find(
-      (pane) => pane.id !== before.activePaneId && pane.path === path,
-    );
-    if (otherPane) {
-      await get().activatePane(otherPane.id);
+    if (get().page?.path === path) {
+      paneNavigation += 1;
       return;
     }
-    await loadPageIntoActivePane(path, opts);
+    await navigatePane((state) => paneForFile(state, path), opts ?? {});
   },
 
   activatePane: async (id) => {
-    const state = get();
-    if (!state.activePaneId || state.activePaneId === id) return;
-    const target = state.panes.find((pane) => pane.id === id);
-    if (!target || !state.activeSpaceId) return;
-    await get().flushSave();
-    const current = get();
-    const targetPane = current.panes.find((pane) => pane.id === id);
-    if (!targetPane) return;
-    set({ activePaneId: id });
-    if (!targetPane.path) {
-      editSeq += 1;
-      set({
-        page: null,
-        outline: [],
-        pageStats: { title: "", wordCount: { cjk: 0, words: 0, total: 0 } },
-      });
-    } else if (current.page?.path !== targetPane.path) {
-      await loadPageIntoActivePane(targetPane.path, { skipHistory: true });
+    if (get().activePaneId === id) {
+      paneNavigation += 1;
+      return;
     }
-    persistLayoutSoon();
+    await navigatePane(({ panes }) => ({ panes, activePaneId: id }));
   },
 
   addPane: async (path, position) => {
-    const state = get();
-    const spaceId = state.activeSpaceId;
-    if (!spaceId) return;
-    if (state.panes.length >= 4) {
-      state.toast("最多 4 个分屏面板", "info");
-      return;
-    }
-    await get().flushSave();
-    const before = get();
-    const currentPath = before.page?.path ?? null;
-    const targetPath = path === undefined ? currentPath : path;
-    let existing = before.panes;
-    if (existing.length === 0) {
-      existing = [{ id: nextPaneId(), path: currentPath, size: 1 }];
-    }
-    const at =
-      typeof position === "number"
+    const copyCurrent = path === undefined || path === get().page?.path;
+    await navigatePane((state) => {
+      const currentPath = state.page?.path ?? null;
+      const targetPath = copyCurrent ? currentPath : path;
+      if (targetPath && targetPath !== currentPath) {
+        const existing = state.panes.find((pane) => pane.path === targetPath);
+        if (existing) return { panes: state.panes, activePaneId: existing.id };
+      }
+      if (state.panes.length >= 4) {
+        state.toast("最多 4 个分屏面板", "info");
+        return;
+      }
+      const existing = state.panes.length
+        ? state.panes
+        : [{ id: nextPaneId(), path: currentPath, size: 1 }];
+      const at = typeof position === "number"
         ? Math.max(0, Math.min(existing.length, position))
         : existing.length;
-    const id = nextPaneId();
-    const oldTotal =
-      existing.reduce((sum, pane) => sum + (pane.size > 0 ? pane.size : 1), 0) || 1;
-    const newSize = 1 / (existing.length + 1);
-    const scale = (1 - newSize) / oldTotal;
-    const scaled = existing.map((pane) => ({
-      ...pane,
-      size: (pane.size > 0 ? pane.size : 1) * scale,
-    }));
-    const newPane: PaneInfo = { id, path: targetPath, size: newSize };
-    const nextPanes = normalizePaneSizes([
-      ...scaled.slice(0, at),
-      newPane,
-      ...scaled.slice(at),
-    ]);
-    const sameDocument = Boolean(
-      targetPath && before.page && targetPath === currentPath,
-    );
-    set({ panes: nextPanes, activePaneId: id });
-    persistLayoutSoon();
-    if (targetPath == null) {
-      editSeq += 1;
-      set({
-        page: null,
-        outline: [],
-        pageStats: { title: "", wordCount: { cjk: 0, words: 0, total: 0 } },
-      });
-      return;
-    }
-    if (sameDocument) return;
-    await loadPageIntoActivePane(targetPath, { skipHistory: true });
+      const activePaneId = nextPaneId();
+      const size = 1 / (existing.length + 1);
+      const panes = normalizePaneSizes(existing).map((pane) => ({
+        ...pane, size: pane.size * (1 - size),
+      }));
+      panes.splice(at, 0, { id: activePaneId, path: targetPath, size });
+      return { panes, activePaneId };
+    });
   },
 
   closePane: async (id) => {
     const state = get();
-    if (state.panes.length <= 1) return;
-    const index = state.panes.findIndex((pane) => pane.id === id);
-    if (index < 0) return;
-    if (id === state.activePaneId) {
-      await get().flushSave();
-      const before = get();
-      const remaining = before.panes.filter((pane) => pane.id !== id);
-      if (remaining.length === 0) return;
-      const nextIndex = Math.min(index, remaining.length - 1);
-      const next = remaining[nextIndex];
-      set({
-        panes: normalizePaneSizes(remaining),
-        activePaneId: next.id,
-      });
-      if (!next.path) {
-        editSeq += 1;
-        set({
-          page: null,
-          outline: [],
-          pageStats: { title: "", wordCount: { cjk: 0, words: 0, total: 0 } },
-        });
-      } else if (before.page?.path !== next.path) {
-        await loadPageIntoActivePane(next.path, { skipHistory: true });
-      }
+    if (state.panes.length <= 1 || !state.panes.some((pane) => pane.id === id)) return;
+    if (id !== state.activePaneId) {
+      set({ panes: normalizePaneSizes(state.panes.filter((pane) => pane.id !== id)) });
       persistLayoutSoon();
-    } else {
-      set({
-        panes: normalizePaneSizes(
-          state.panes.filter((pane) => pane.id !== id),
-        ),
-      });
-      persistLayoutSoon();
+      return;
     }
+    await navigatePane((current) => {
+      const index = current.panes.findIndex((pane) => pane.id === id);
+      if (index < 0 || current.panes.length <= 1) return;
+      const panes = normalizePaneSizes(current.panes.filter((pane) => pane.id !== id));
+      return { panes, activePaneId: panes[Math.min(index, panes.length - 1)].id };
+    });
   },
 
   focusNextPane: async () => {
@@ -1403,29 +1386,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   openPageInPane: async (paneId, path) => {
-    const state = get();
-    if (!state.panes.some((pane) => pane.id === paneId)) return;
-    if (paneId === state.activePaneId) {
+    if (!get().panes.some((pane) => pane.id === paneId)) return;
+    if (paneId === get().activePaneId) {
       await get().openPage(path);
       return;
     }
-    const other = state.panes.find(
-      (pane) => pane.id !== paneId && pane.path === path,
-    );
-    if (other) {
-      await get().activatePane(other.id);
-      return;
-    }
-    await get().flushSave();
-    const before = get();
-    set({
-      panes: before.panes.map((pane) =>
-        pane.id === paneId ? { ...pane, path } : pane,
-      ),
-      activePaneId: paneId,
-    });
-    await loadPageIntoActivePane(path, { skipHistory: true });
-    persistLayoutSoon();
+    await navigatePane((state) => paneForFile(state, path, paneId));
   },
 
   setPaneSizes: (sizes, persist = true) => {
@@ -1851,7 +1817,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (!page || !activeSpaceId) return;
     const doReload = async () => {
       try {
+        const seq = editSeq;
         const disk = await ipc.vaultRead(activeSpaceId, page.path);
+        if (get().activeSpaceId !== activeSpaceId || get().page !== page || seq !== editSeq) return;
         editSeq += 1;
         removeDraft(activeSpaceId, page.path);
         clearMissingNotice(activeSpaceId, page.path);
@@ -1988,7 +1956,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   toggleAi: (open) => {
     const next = open ?? !get().aiOpen;
-    set({ aiOpen: next });
+    set(next ? { aiOpen: true, mindMapOpen: false } : { aiOpen: false });
     if (!next) return;
     const spaceId = get().activeSpaceId;
     if (!spaceId) return;
@@ -2751,7 +2719,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
     await get().openPage(bookmark.path);
     let attempts = 0;
     const attempt = () => {
-      const root = document.querySelector(".tome-prose") as HTMLElement | null;
+      if (get().activeSpaceId !== spaceId || get().page?.path !== bookmark.path) return;
+      const root = document.querySelector<HTMLElement>("#editor-scroll .tome-prose");
       if (root) {
         const range = findRangeForText(root, bookmark.snippet);
         if (range) {
@@ -3576,8 +3545,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   setOutline: (outline) => set({ outline }),
 
-  setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
-  openPaletteWithQuery: (query) => set({ paletteOpen: true, paletteSeed: query }),
+  setPaletteOpen: (paletteOpen, paletteForSplit = false) => set({ paletteOpen, paletteForSplit, paletteSeed: "" }),
+  openPaletteWithQuery: (query) => set({ paletteOpen: true, paletteForSplit: false, paletteSeed: query }),
   setFindOpen: (findOpen) =>
     set((s) => ({ findOpen, findSeed: findOpen ? s.findSeed : "" })),
   setOutlineOpen: (outlineOpen) => {
@@ -3594,7 +3563,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
     set({ outlineOpen });
   },
-  setMindMapOpen: (mindMapOpen) => set({ mindMapOpen }),
+  setMindMapOpen: (mindMapOpen) => {
+    const { page, sourceMode, toast } = get();
+    if (mindMapOpen && (!page || page.path.toLowerCase().endsWith(".db.md") || sourceMode)) {
+      toast(sourceMode ? "请先退出源码模式再打开思维导图" : "请先打开一篇笔记", "info");
+      return;
+    }
+    set(mindMapOpen ? { mindMapOpen, aiOpen: false, focusMode: false } : { mindMapOpen });
+  },
 
   setSidebarWidth: (width, persist = false) => {
     const clamp = Math.min(480, Math.max(180, Math.round(width)));
@@ -3635,22 +3611,22 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const state = get();
     if (!state.page || state.backStack.length === 0) return;
     const target = state.backStack[state.backStack.length - 1];
+    if (!await navigatePane((current) => paneForFile(current, target))) return;
     set({
       backStack: state.backStack.slice(0, -1),
       forwardStack: [...state.forwardStack, state.page.path],
     });
-    await get().openPage(target, { skipHistory: true });
   },
 
   goForward: async () => {
     const state = get();
     if (!state.page || state.forwardStack.length === 0) return;
     const target = state.forwardStack[state.forwardStack.length - 1];
+    if (!await navigatePane((current) => paneForFile(current, target))) return;
     set({
       forwardStack: state.forwardStack.slice(0, -1),
       backStack: [...state.backStack, state.page.path],
     });
-    await get().openPage(target, { skipHistory: true });
   },
 
   toast: (message, tone = "info", action) => {

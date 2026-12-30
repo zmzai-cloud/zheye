@@ -13,7 +13,6 @@ import {
   ShortcutsDialog,
 } from "./components/M3Dialogs";
 import { GlobalReplaceDialog, TemplatesDialog } from "./components/M4Dialogs";
-import { MindMapDialog } from "./components/MindMapDialog";
 import { AiWriteDialog } from "./components/AiWriteDialog";
 import { AiOrganizeDialog } from "./components/AiOrganizeDialog";
 import { applyStyleConfig } from "./lib/style";
@@ -138,7 +137,7 @@ function useGlobalShortcuts() {
     const handler = (event: KeyboardEvent) => {
       const store = useAppStore.getState();
       if (document.querySelector(
-        ".image-preview[open], .share-panel[open], .modal-backdrop, .palette-backdrop, .menu-backdrop, .ui-select-menu, .ui-color-popover, .ui-date-popover",
+        "dialog[open], .modal-backdrop, .palette-backdrop, .menu-backdrop, .ui-select-menu, .ui-color-popover, .ui-date-popover",
       )) return;
       if (store.whiteboard || store.aiWrite || store.aiOrganize || document.documentElement.dataset.capturingShortcut === "1") return;
       if (isImeComposing(event)) return;
@@ -330,7 +329,7 @@ export default function App() {
     if (!focusMode) return;
     const onKey = (event: KeyboardEvent) => {
       if (document.querySelector(
-        ".image-preview[open], .share-panel[open], .modal-backdrop, .palette-backdrop, .menu-backdrop, .ui-select-menu, .ui-color-popover, .ui-date-popover",
+        "dialog[open], .modal-backdrop, .palette-backdrop, .menu-backdrop, .ui-select-menu, .ui-color-popover, .ui-date-popover",
       )) return;
       if (event.key !== "Escape" || event.metaKey || event.ctrlKey || event.altKey) return;
       const store = useAppStore.getState();
@@ -418,7 +417,6 @@ export default function App() {
       <ShortcutsDialog />
       <GlobalReplaceDialog />
       <TemplatesDialog />
-      <MindMapDialog />
       {whiteboardOpen && (
         <Suspense fallback={<div className="toasts" role="status"><div className="toast">正在加载白板…</div></div>}>
           <WhiteboardEditor />

@@ -1,0 +1,291 @@
+/* The map occupies the document's right rail, temporarily replacing the outline. */
+.doc-toolbar:has(~ .content-body .mindmap-panel) [data-outline-toggle] {
+  --outline-menu: 1;
+}
+.content-body:has(.mindmap-panel) .editor-minimap { display: none; }
+.content-body:has(.mindmap-panel) .editor-scroll :is(.tome-prose, .page-decor, .page-footer) {
+  padding-inline: clamp(24px, 6.5%, 56px);
+}
+.mindmap-panel {
+  --map-stroke: color-mix(in srgb, var(--ink) 29%, var(--paper));
+  --map-node: color-mix(in srgb, var(--ink) 4%, var(--paper));
+  --map-bg: color-mix(in srgb, var(--ink) 2%, var(--paper));
+  order: 2;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  container: map / inline-size;
+  flex: none;
+  min-width: 286px;
+  max-width: calc(100% - 286px);
+  border-left: 1px solid var(--zm-rule);
+  background: var(--paper);
+  font: 13px/1.5 var(--ui-font);
+  color: var(--ink);
+  user-select: none;
+}
+
+.mindmap-divider {
+  position: absolute;
+  inset: 0 auto 0 -5px;
+  width: 9px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 2;
+}
+.mindmap-divider::after {
+  content: "";
+  display: block;
+  width: 2px;
+  margin: auto;
+  height: 100%;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.mindmap-divider:is(:active, :hover, :focus-visible)::after { opacity: 0.48; }
+
+.mindmap-head {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  height: 42px;
+  padding: 0 9px 0 15px;
+  color: var(--zm-muted);
+  border-bottom: 1px solid var(--zm-rule);
+}
+.mindmap-head strong {
+  margin-right: auto;
+  font-size: 12px;
+  font-weight: 560;
+  white-space: nowrap;
+}
+.mindmap-panel :is(.mindmap-head, .mindmap-preview) button {
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  width: 27px;
+  height: 27px;
+  color: var(--zm-muted);
+  transition: background-color 110ms, color 110ms;
+}
+.mindmap-panel :is(.mindmap-head, .mindmap-preview) button:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--zm-secondary);
+}
+.mindmap-head svg { width: 16px; height: 16px; stroke-width: 1.75; }
+.mindmap-head button:disabled { opacity: 0.35; cursor: default; }
+.mindmap-head .mindmap-mode {
+  display: flex;
+  gap: 1px;
+  padding: 2px;
+  margin-right: 5px;
+  border-radius: 8px;
+  background: var(--zm-secondary);
+  box-shadow: inset 0 0 0 1px rgba(var(--ink-rgb), .055);
+}
+.mindmap-panel .mindmap-head .mindmap-mode-btn { height: 23px; width: 30px; }
+.mindmap-head .mindmap-mode svg { width: 19px; height: 18px; }
+.mindmap-panel .mindmap-mode button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 10%), 0 0 0 1px rgba(var(--ink-rgb), .06);
+}
+:root[data-space-mode="dark"] .mindmap-mode button[aria-pressed="true"] {
+  background: var(--surface-3);
+}
+.mindmap-panel .mindmap-head .mindmap-zoom-value {
+  width: 42px;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.mindmap-viewport {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: none;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  background:
+    radial-gradient(circle, rgba(var(--ink-rgb), .088) .8px, transparent 1px) 0 0 / 21px 21px,
+    var(--map-bg);
+  cursor: grab;
+  touch-action: none;
+}
+.mindmap-viewport:active { cursor: grabbing; }
+.mindmap-viewport > [role="status"] { margin: auto; color: var(--zm-muted); }
+.mindmap-sheet {
+  position: relative;
+  flex: none;
+  box-sizing: content-box;
+  border: solid transparent;
+  overflow: clip;
+}
+.mindmap-canvas { position: absolute; inset: 0; transform-origin: 0 0; }
+.mindmap-edges {
+  position: absolute;
+  inset: 0 auto auto 0;
+  fill: none;
+  stroke: var(--map-stroke);
+  stroke-width: 1.45;
+  pointer-events: none;
+}
+.mindmap-branch { position: absolute; width: max-content; }
+.mindmap-node {
+  display: block;
+  width: max-content;
+  max-width: clamp(174px, 46cqw, 306px);
+  padding: 4px 7px 5px;
+  border-bottom: 1px solid var(--map-stroke);
+  text-align: left;
+  font-size: 13.5px;
+  line-height: 1.48;
+  color: var(--ink);
+  transition: background-color 140ms, box-shadow 140ms;
+}
+.mindmap-node span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.mindmap-node.kind-root, .mindmap-node.kind-heading {
+  max-width: clamp(100px, 29cqw, 190px);
+  line-height: 1.35;
+  font-weight: 600;
+  text-align: center;
+  border: 1px solid var(--zm-rule);
+  background: var(--map-node);
+  padding: 6px 10px;
+  border-radius: 7px;
+}
+.mindmap-node.kind-root {
+  font-size: 15px;
+  font-weight: 650;
+  border-radius: 20px;
+  padding: 8px 14px;
+  color: var(--accent-ink);
+  background: color-mix(in srgb, var(--accent) 12%, var(--paper));
+  border-color: color-mix(in srgb, var(--accent) 20%, var(--paper));
+}
+.mindmap-node.kind-quote span {
+  color: var(--zm-muted);
+  padding-left: 9px;
+  border-left: 2px solid var(--map-stroke);
+  -webkit-line-clamp: 6;
+}
+.mindmap-node.kind-code span { font: 12px/1.5 var(--font-mono); }
+.mindmap-node:not(.kind-heading, .kind-root) { border-radius: 5px 5px 0 0; }
+.mindmap-node:is(:hover, .is-selected) {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.mindmap-node.is-selected { box-shadow: 0 0 0 1px var(--accent); }
+.mindmap-node-toggle {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  top: 50%;
+  right: -18px;
+  width: 18px;
+  height: 18px;
+  transform: translateY(-50%);
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+.mindmap-branch.is-left .mindmap-node-toggle { left: -18px; right: auto; }
+.mindmap-node-toggle::before {
+  content: "";
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border: 1px solid var(--map-stroke);
+  background: var(--paper);
+  border-radius: 50%;
+  transition: transform 140ms var(--ease-out);
+}
+.mindmap-node-toggle svg { position: relative; opacity: 0; }
+.mindmap-branch:hover .mindmap-node-toggle::before,
+.mindmap-node.is-collapsed + button::before {
+  transform: scale(1.8);
+  border-color: var(--accent);
+}
+.mindmap-branch:hover .mindmap-node-toggle svg,
+.mindmap-node.is-collapsed + button svg { opacity: 1; color: var(--accent); }
+
+.mindmap-preview {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 10px 10px 10px 16px;
+  border-top: 1px solid var(--zm-rule);
+}
+.mindmap-preview-text {
+  flex: 1;
+  min-width: 0;
+  max-height: min(17vh, 135px);
+  overflow: auto;
+  padding: 3px 0;
+  color: var(--ink-soft);
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.mindmap-panel.is-both .mindmap-node:not(.kind-heading, .kind-root) {
+  max-width: clamp(142px, 31cqw, 230px);
+}
+@container map (width < 420px) {
+  .mindmap-node { max-width: 148px; }
+  .mindmap-node.kind-root { padding-inline: 9px; font-size: 14px; max-width: 118px; }
+  .mindmap-node.kind-heading { padding-inline: 7px; }
+}
+@container map (width < 376px) {
+  .mindmap-head { gap: 0; padding: 0 5px 0 10px; }
+  .mindmap-head .mindmap-mode { margin-right: 2px; }
+  .mindmap-panel .mindmap-head .mindmap-mode-btn { width: 25px; }
+  .mindmap-panel .mindmap-head button { width: 24px; }
+  .mindmap-panel .mindmap-head .mindmap-zoom-value { width: 37px; font-size: 11px; }
+}
+@container map (width < 302px) {
+  .mindmap-head strong { display: none; }
+  .mindmap-head { justify-content: space-between; }
+}
+@container map (width < 225px) {
+  .mindmap-head { flex-wrap: wrap; justify-content: center; height: auto; padding: 5px; }
+}
+@container document (width < 580px) {
+  .content-body:has(.mindmap-panel) { flex-direction: column; }
+  .mindmap-panel {
+    --stacked-panel: 1;
+    height: 46%;
+    min-width: 0;
+    width: 100% !important;
+    max-width: none;
+    border-left: 0;
+    border-top: 1px solid var(--zm-rule);
+  }
+  .mindmap-divider { display: none; }
+  .mindmap-preview-text { max-height: 56px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mindmap-branch { animation: map-reveal 170ms var(--ease-out); }
+  @keyframes map-reveal {
+    from { opacity: 0; transform: translateY(3px); }
+    to { opacity: 1; transform: none; }
+  }
+}
+@media print {
+  .mindmap-panel { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mindmap-panel * { transition: none; }
+}

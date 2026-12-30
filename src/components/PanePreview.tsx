@@ -1,131 +1,109 @@
-import { useEffect, useMemo, useState } from "react";
-import { EditorContent, useEditor } from "@tiptap/react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { FileText, X } from "lucide-react";
 
 import { ipc } from "../lib/ipc";
-import { displayName, prepareMarkdownForEditor, splitFrontmatter } from "../lib/markdown";
-import type { PaneInfo } from "../lib/types";
+import { displayName } from "../lib/markdown";
+import type { PageContent, PaneInfo } from "../lib/types";
 import { useAppStore } from "../store/app";
-import { editorExtensions } from "./Editor";
+import { PageEditor } from "./Editor";
+import { DatabaseView } from "./DatabaseView";
+import { PageDecor } from "./PageDecor";
+import { PageFooter } from "./PageFooter";
 
-function PreviewDocument({ markdown }: { markdown: string }) {
-  const body = useMemo(
-    () => prepareMarkdownForEditor(splitFrontmatter(markdown).body),
-    [markdown],
-  );
-  const editor = useEditor({
-    extensions: editorExtensions,
-    editable: false,
-    editorProps: {
-      attributes: {
-        class: "tome-prose pane-preview-prose",
-        spellcheck: "false",
-      },
-    },
-    content: "",
-  });
+type Snapshot = Pick<PageContent, "content" | "hash" | "path">;
 
-  useEffect(() => {
-    if (!editor) return;
-    editor.commands.setContent(body.length > 0 ? body : "", {
-      contentType: "markdown",
-      emitUpdate: false,
-    });
-    editor.setEditable(false, false);
-  }, [editor, body]);
-
-  if (!editor) {
-    return <div className="pane-preview-empty">正在加载预览…</div>;
-  }
-  return (
-    <div className="pane-preview-editor" aria-hidden="true">
-      <EditorContent editor={editor} />
-    </div>
-  );
-}
-
-export function PanePreviewCard({
-  pane,
-  panesCount,
-  onActivate,
-  onClose,
-}: {
-  pane: PaneInfo;
-  panesCount: number;
-  onActivate: () => void;
-  onClose: () => void;
-}) {
+// Retain the last committed document in this column while focus moves. A
+// filesystem notification can refresh it, but switching alone needs no preview read.
+function usePaneDocument(path: string | null) {
   const spaceId = useAppStore((s) => s.activeSpaceId);
   const vaultTick = useAppStore((s) => s.vaultTick);
-  const activePage = useAppStore((s) => s.page);
-  const [content, setContent] = useState<string | null>(null);
-  const path = pane.path;
-  const liveContent =
-    activePage && path && activePage.path === path ? activePage.content : null;
+  const live = useAppStore((s) => s.page?.path === path ? s.page : null);
+  const [snapshot, setSnapshot] = useState<{
+    spaceId: string; path: string; tick: number; page: Snapshot | null;
+  }>();
+  const match = snapshot?.path === path && snapshot.spaceId === spaceId ? snapshot : undefined;
+
+  useLayoutEffect(() => {
+    if (!live || !spaceId || !path) return;
+    setSnapshot({ spaceId, path, tick: vaultTick, page: live });
+  }, [live, spaceId, path, vaultTick]);
 
   useEffect(() => {
+    if (!spaceId || !path || live || match?.tick === vaultTick) return;
     let cancelled = false;
-    if (!path || !spaceId) {
-      setContent(null);
-      return;
-    }
-    ipc
-      .vaultRead(spaceId, path)
-      .then((page) => {
-        if (!cancelled) setContent(page.content);
-      })
-      .catch(() => {
-        if (!cancelled) setContent(null);
-      });
-    return () => {
-      cancelled = true;
+    const accept = (page: Snapshot | null) => {
+      if (!cancelled) setSnapshot({ spaceId, path, tick: vaultTick, page });
     };
-  }, [path, spaceId, vaultTick]);
+    void ipc.vaultRead(spaceId, path).then(accept, () => accept(null));
+    return () => { cancelled = true; };
+  }, [path, spaceId, vaultTick, live, match?.tick]);
 
-  const body = liveContent ?? content;
+  return live ?? match?.page;
+}
 
+// The scroll element, document and editor keep their DOM identity. Only the
+// active editor owns the bridge, editing controls and side panels.
+export function DocumentPane({ pane, active, split, toolbar, guide, outline, panels }: {
+  pane: PaneInfo;
+  active: boolean;
+  split: boolean;
+  toolbar: React.ReactNode;
+  guide: React.ReactNode;
+  outline: React.ReactNode;
+  panels: React.ReactNode;
+}) {
+  const pageWidth = useAppStore((s) => s.pageWidth);
+  const page = usePaneDocument(pane.path);
+  const activate = () => void useAppStore.getState().activatePane(pane.id);
+  const preview = active ? undefined : page ?? undefined;
   return (
     <section
-      className={`content-card pane-preview-card${panesCount > 1 ? " is-split-active" : ""}`}
-      role="button"
-      tabIndex={0}
-      title={path ? `点击编辑 · ${path}` : "空面板"}
-      onClick={onActivate}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          onActivate();
-        }
-      }}
+      className={`content-card${split ? " is-split-active" : ""}${active ? "" : " pane-preview-card"}`}
+      role={active ? undefined : "group"}
+      aria-label={pane.path ?? "空面板"}
+      onClick={active ? undefined : activate}
     >
-      <header className="pane-preview-head">
-        <span className="pane-preview-title">
-          <FileText size={14} />
-          <span>{path ? displayName(path) : "空面板"}</span>
-        </span>
-        {path && <span className="pane-preview-hint">点击编辑</span>}
-        <button
-          type="button"
-          className="icon-btn pane-close-btn"
-          title="关闭面板 (⌃⇧−)"
-          onClick={(event) => {
-            event.stopPropagation();
-            onClose();
-          }}
+      {active ? toolbar : (
+        <header className="pane-preview-head">
+          <button type="button" className="pane-preview-title" title={pane.path ? `点击编辑 · ${pane.path}` : "选择文件"}>
+            <FileText size={14} />
+            <span>{pane.path ? displayName(pane.path) : "空面板"}</span>
+          </button>
+          {pane.path && <span className="pane-preview-hint">点击编辑</span>}
+          <button type="button" className="icon-btn pane-close-btn" title="关闭此分屏"
+            onClick={(event) => {
+              event.stopPropagation();
+              void useAppStore.getState().closePane(pane.id);
+            }}>
+            <X size={14} />
+          </button>
+        </header>
+      )}
+      {active && guide}
+      <div className="content-body">
+        {active && outline}
+        <div
+          className={`${active ? "editor-scroll" : "pane-preview-scroll"} width-${pageWidth}`}
+          id={active ? "editor-scroll" : undefined}
         >
-          <X size={14} />
-        </button>
-      </header>
-      <div className="pane-preview-scroll">
-        {!path ? (
-          <div className="pane-preview-empty">
-            从侧栏拖动页面到这里，或点击此面板后在侧栏选择页面。
-          </div>
-        ) : body == null ? (
-          <div className="pane-preview-empty">正在加载…</div>
-        ) : (
-          <PreviewDocument markdown={body} />
-        )}
+          {page ? (
+            <>
+              <PageDecor preview={preview} />
+              {active && page.path.toLowerCase().endsWith(".db.md") ? (
+                <DatabaseView />
+              ) : (
+                <PageEditor preview={preview} onActivate={activate} />
+              )}
+              {active && <PageFooter />}
+            </>
+          ) : (
+            <div className="pane-preview-empty">
+              {!pane.path ? "从侧栏拖动页面到这里，或点击此面板后选择文件。"
+                : page === null ? "无法读取此页面，请检查文件后点击重试。" : "正在加载…"}
+            </div>
+          )}
+        </div>
+        {active && panels}
       </div>
     </section>
   );

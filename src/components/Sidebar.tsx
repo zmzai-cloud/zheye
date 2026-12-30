@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from "react-dom";
 import {
   ChevronRight,
+  Columns2,
   FilePlus2,
   FileText,
   FileUp,
@@ -18,10 +19,10 @@ import {
 import { reducedMotion, settle } from "../lib/motion";
 import { ipc, pickFolder } from "../lib/ipc";
 import { displayName } from "../lib/markdown";
-import { displayShortcutFor } from "../lib/shortcuts";
+import { displayShortcutFor, isMacPlatform } from "../lib/shortcuts";
 import { useT } from "../lib/i18n";
 import { isImeComposing } from "../lib/keyboard";
-import { useAppStore, type MenuItem } from "../store/app";
+import { openBeside, useAppStore, type MenuItem } from "../store/app";
 import type { SpaceEntry, TreeNode } from "../lib/types";
 
 export function SidebarToggle({ collapsed = false }: { collapsed?: boolean }) {
@@ -69,6 +70,11 @@ function pageMenu(path: string): MenuItem[] {
     {
       label: "打开",
       onSelect: () => void store.openPage(path),
+    },
+    {
+      label: "在右侧分屏打开",
+      hint: isMacPlatform() ? "⌥点击" : "Alt + 点击",
+      onSelect: () => void openBeside(path),
     },
     {
       label: "重命名",
@@ -278,6 +284,7 @@ function TreeNodes({
 }) {
   const expanded = useAppStore((s) => s.expanded);
   const page = useAppStore((s) => s.page);
+  const panes = useAppStore((s) => s.panes);
   const toggleExpanded = useAppStore((s) => s.toggleExpanded);
   const openPage = useAppStore((s) => s.openPage);
   const newPage = useAppStore((s) => s.newPage);
@@ -477,6 +484,7 @@ function TreeNodes({
           );
         }
         const active = page?.path === node.path;
+        const beside = !active && panes.some((pane) => pane.path === node.path);
         return (
           <div
             key={node.path}
@@ -495,7 +503,7 @@ function TreeNodes({
               if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
                 clearSelection();
-                void openPage(node.path);
+                void (event.altKey ? openBeside(node.path) : openPage(node.path));
               }
             }}
             onClick={(event) => {
@@ -510,15 +518,30 @@ function TreeNodes({
                 return;
               }
               clearSelection();
-              void openPage(node.path);
+              void (event.altKey ? openBeside(node.path) : openPage(node.path));
             }}
             onContextMenu={(event) => showMenu(event, pageMenu(node.path))}
             role="treeitem"
             aria-selected={active || selected}
           >
             {active && <span aria-hidden="true" className="tree-current" />}
-            <FileText size={15} className="tree-icon" />
+            {beside ? <Columns2 size={15} className="tree-icon tree-open-beside" aria-label="已在分屏中打开" />
+              : <FileText size={15} className="tree-icon" />}
             <span className="tree-label">{displayName(node.name)}</span>
+            {!beside && panes.length < 4 && (
+              <button
+                type="button"
+                className="row-action tree-split-action"
+                title={`在右侧分屏打开 (${isMacPlatform() ? "⌥" : "Alt + "}点击)`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  clearSelection();
+                  void openBeside(node.path);
+                }}
+              >
+                <Columns2 size={14} />
+              </button>
+            )}
             <button
               type="button"
               className="row-action"
@@ -683,7 +706,7 @@ function useTreeMotion(tree: TreeNode[], spaceId: string | null) {
     if (Math.abs(delta) > 320) return;
     active.querySelector(".tree-current")?.animate(
       [{ transform: `translateY(${delta}px)` }, { transform: "none" }],
-      { duration: 165, easing: settle, id: "tree-selection" },
+      { duration: 270, easing: settle, id: "tree-selection" },
     );
   }, [currentPath, expanded, tree]);
 

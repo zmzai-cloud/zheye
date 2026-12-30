@@ -200,6 +200,20 @@ export async function pickSavePath(
   return typeof result === "string" ? result : null;
 }
 
+export interface FinderPdf {
+  id: string;
+  name: string;
+}
+
+export const finderPdf = {
+  listen: (refresh: () => void) => listen("finder-pdf-changed", refresh),
+  list: () => invoke<FinderPdf[]>("finder_pdf_list"),
+  read: (id: string) => invoke<ArrayBuffer>("finder_pdf_read", { id }),
+  close: (id: string) => invoke<void>("finder_pdf_close", { id }),
+  importPage: (id: string, spaceId: string, parentRel: string | null) =>
+    invoke<ImportedPage>("finder_pdf_import", { id, spaceId, parentRel }),
+};
+
 export const ipc = {
   bootstrap: () => call<Bootstrap>("bootstrap"),
   spacesList: () => call<SpaceRegistry>("spaces_list"),

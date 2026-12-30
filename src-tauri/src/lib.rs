@@ -41,6 +41,8 @@ mod ai_models;
 mod ask;
 mod auth_store;
 mod cloud_memory;
+#[cfg(target_os = "macos")]
+mod finder_pdf;
 mod local_ai;
 mod model_client;
 mod sync_manager;
@@ -2311,7 +2313,10 @@ fn agent_ipc_respond(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.manage(finder_pdf::PendingPdfs::default());
+    let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
@@ -2414,6 +2419,14 @@ pub fn run() {
             vault_export_page,
             vault_import_image,
             vault_import_path,
+            #[cfg(target_os = "macos")]
+            finder_pdf::finder_pdf_list,
+            #[cfg(target_os = "macos")]
+            finder_pdf::finder_pdf_read,
+            #[cfg(target_os = "macos")]
+            finder_pdf::finder_pdf_close,
+            #[cfg(target_os = "macos")]
+            finder_pdf::finder_pdf_import,
             vault_import_file_data,
             vault_import_link,
             vault_follow_title,
@@ -2513,18 +2526,14 @@ pub fn run() {
                 .and_then(titlebar::observe);
         }
         #[cfg(target_os = "macos")]
-        tauri::RunEvent::Reopen {
-            has_visible_windows,
-            ..
-        } => {
-            // Clicking the Dock icon after closing the window brings 折页 back.
-            let _ = has_visible_windows;
-            if let Some(window) = app_handle.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
+        tauri::RunEvent::Opened { urls } => {
+            if app_handle.state::<finder_pdf::PendingPdfs>().enqueue(urls) {
+                show_main_window(app_handle);
+                let _ = app_handle.emit_to("main", "finder-pdf-changed", ());
             }
         }
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen { .. } => show_main_window(app_handle),
         tauri::RunEvent::Exit => {
             #[cfg(target_os = "macos")]
             drop(titlebar_observer.take());
@@ -2536,4 +2545,13 @@ pub fn run() {
         }
         _ => {}
     });
+}
+
+#[cfg(target_os = "macos")]
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
 }

@@ -150,6 +150,10 @@ export function eventToBinding(event: KeyboardEvent): string | null {
   return parts.join("+");
 }
 
+function reservedSelectAll(binding: string) {
+  return binding === "Mod+A" || (binding === "Ctrl+A" && !isMacPlatform());
+}
+
 export function resolvedBindings(
   action: ShortcutAction,
   shortcuts: Record<string, string> | undefined,
@@ -157,7 +161,8 @@ export function resolvedBindings(
   const override = shortcuts?.[action.id];
   if (typeof override === "string") {
     const normalized = normalizeBinding(override);
-    if (normalized) return [normalized];
+    // Existing overrides must not consume the editor or native field shortcut.
+    if (normalized && !reservedSelectAll(normalized)) return [normalized];
   }
   return [action.defaultBinding, ...(action.aliases ?? [])]
     .map((binding) => normalizeBinding(binding))
@@ -190,7 +195,8 @@ export function findShortcutConflict(
   shortcuts: Record<string, string> | undefined,
   actionId: ShortcutActionId,
   candidate: string,
-): ShortcutAction | null {
+): Pick<ShortcutAction, "label"> | null {
+  if (reservedSelectAll(normalizeBinding(candidate) ?? "")) return { label: "全选" };
   for (const action of SHORTCUT_ACTIONS) {
     if (action.id === actionId) continue;
     if (resolvedBindings(action, shortcuts).some((binding) => bindingEquals(binding, candidate))) {
@@ -266,6 +272,7 @@ const FIXED_GROUPS: ShortcutDisplayGroup[] = [
     title: "编辑器",
     items: [
       { keys: "/", label: "在空段落打开块插入菜单" },
+      { keys: formatShortcut("Mod+A"), label: "全选当前容器或正文" },
       { keys: "⌘Z / ⇧⌘Z", label: "撤销 / 重做" },
       { keys: "⌘1…9", label: "切换 Space" },
       { keys: "拖到侧栏文件夹", label: "移动页面 / 文件夹" },
