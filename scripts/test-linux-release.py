@@ -17,6 +17,8 @@ version = "1.2.3"
 name = f"Zheye-{version}-Linux-x86_64.AppImage"
 payload = b"test AppImage\n"
 digest = hashlib.sha256(payload).hexdigest()
+zsync_payload = f"zsync: 0.6.2\nFilename: {name}\n\n\x00\x01".encode()
+zsync_digest = hashlib.sha256(zsync_payload).hexdigest()
 
 
 class LinuxRelease(unittest.TestCase):
@@ -25,7 +27,7 @@ class LinuxRelease(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         # Keep the real gh, Git configuration and credentials out of the test.
-        for tool in ("sha256sum", "cmp"):
+        for tool in ("sha256sum", "cmp", "grep"):
             (self.root / tool).symlink_to(shutil.which(tool))
         gh = self.root / "gh"
         gh.write_text('#!/bin/bash\nprintf "%s\\n" "$@" >> "$HOME/gh.log"\nexit "$GH_EXIT"\n')
@@ -34,10 +36,12 @@ class LinuxRelease(unittest.TestCase):
         self.image = self.root / "linux-artifacts" / name
         self.image.parent.mkdir()
         self.image.write_bytes(payload)
+        self.zsync = self.image.with_suffix(".AppImage.zsync")
+        self.zsync.write_bytes(zsync_payload)
         self.sidecar = self.image.with_suffix(".AppImage.sha256")
         self.sidecar.write_text(f"{digest}  {name}\n")
 
-    def publish(self, tag=f"v{version}", gh_exit=0, build_digest=digest):
+    def publish(self, tag=f"v{version}", gh_exit=0, build_digest=digest, build_zsync_digest=zsync_digest):
         env = {
             "HOME": str(self.root),
             "PATH": str(self.root),
@@ -49,6 +53,7 @@ class LinuxRelease(unittest.TestCase):
             "${{ github.event.release.tag_name }}": tag,
             "${{ needs.package.outputs.version }}": version,
             "${{ needs.package.outputs.sha256 }}": build_digest,
+            "${{ needs.package.outputs.zsync_sha256 }}": build_zsync_digest,
             "${{ github.token }}": "offline",
         }
         for step in release["steps"]:
@@ -74,7 +79,7 @@ class LinuxRelease(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.log.read_text().splitlines(), [
             "release", "upload", f"v{version}", "--repo", "zmzai-cloud/zheye",
-            f"linux-artifacts/{name}", f"linux-artifacts/{name}.sha256", "--clobber",
+            f"linux-artifacts/{name}", f"linux-artifacts/{name}.zsync", f"linux-artifacts/{name}.sha256", "--clobber",
         ])
 
     def test_upload_failure_propagates(self):
@@ -96,7 +101,7 @@ class LinuxRelease(unittest.TestCase):
         self.rejected()
 
     def test_symlinks_even_with_matching_content(self):
-        for path in (self.image, self.sidecar):
+        for path in (self.image, self.zsync, self.sidecar):
             target = path.rename(self.root / path.name)
             path.symlink_to(target)
             self.rejected()
@@ -123,6 +128,14 @@ class LinuxRelease(unittest.TestCase):
         other = hashlib.sha256(self.image.read_bytes()).hexdigest()
         self.sidecar.write_text(f"{other}  {name}\n")
         self.rejected()
+
+    def test_missing_or_mismatched_zsync(self):
+        self.zsync.unlink()
+        self.rejected()
+        bad_zsync = b"zsync: 0.6.2\nFilename: other.AppImage\n"
+        self.zsync.write_bytes(bad_zsync)
+        self.rejected()
+        self.rejected(build_zsync_digest=hashlib.sha256(bad_zsync).hexdigest())
 
 
 if __name__ == "__main__":
