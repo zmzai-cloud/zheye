@@ -141,7 +141,11 @@ impl Secrets for Keychain {
             .map_err(|_| "无法读取已保存的 API Key，请重新填写或清除密钥".into())
     }
     fn put(&self, id: &str, key: &str) -> Result<(), String> {
-        if !cfg!(any(target_os = "macos", target_os = "windows")) {
+        if !cfg!(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux"
+        )) {
             return Err("当前系统不支持安全保存 API Key".into());
         }
         Self::entry(id)?
