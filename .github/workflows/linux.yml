@@ -23,6 +23,7 @@ jobs:
     outputs:
       version: ${{ steps.app.outputs.version }}
       sha256: ${{ steps.appimage.outputs.sha256 }}
+      zsync_sha256: ${{ steps.appimage.outputs.zsync_sha256 }}
     defaults:
       run:
         shell: bash
@@ -59,7 +60,8 @@ jobs:
             librsvg2-dev \
             libfuse2 \
             desktop-file-utils \
-            squashfs-tools
+            squashfs-tools \
+            zsync
           rm -rf /var/lib/apt/lists/*
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -106,11 +108,12 @@ jobs:
       - name: Build frontend, desktop binary and AppImage
         run: pnpm exec tauri build --ci --bundles appimage -- --locked
 
-      - name: Verify AppImage and inspect Wayland/EGL libraries
+      - name: Embed update metadata, repack with .zsync and verify AppImage
         id: appimage
         env:
           VERSION: ${{ steps.app.outputs.version }}
         run: |
+          set -euo pipefail
           app_bin="target/release/zheye"
           test -x "$app_bin"
           bin_info="$(file "$app_bin")"
@@ -123,25 +126,69 @@ jobs:
             echo "Expected exactly 1 AppImage, found ${#appimages[@]}" >&2
             exit 1
           fi
-          src_img="${appimages[0]}"
+          src_img="$PWD/${appimages[0]}"
           test -s "$src_img"
 
+          # 下载并校验固定版本 appimagetool，用于注入更新信息并生成 .zsync 增量更新文件。
+          work_dir="$(mktemp -d)"
+          trap 'rm -rf "$work_dir"' EXIT
+          appimagetool_bin="$work_dir/appimagetool-x86_64.AppImage"
+          curl --fail --silent --show-error --location \
+            "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage" \
+            -o "$appimagetool_bin"
+          printf '%s  %s\n' \
+            "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0" \
+            "$appimagetool_bin" | sha256sum -c -
+          chmod +x "$appimagetool_bin"
+
+          # 解包 Tauri 原始 AppImage，向 .desktop 注入动态版本号等 X-AppImage-* 元数据。
+          repack_dir="$work_dir/repack"
+          mkdir -p "$repack_dir"
+          (cd "$repack_dir" && "$src_img" --appimage-extract >/dev/null)
+          desktop_file="$repack_dir/squashfs-root/usr/share/applications/Zheye.desktop"
+          test -f "$desktop_file"
+          cat <<EOF >> "$desktop_file"
+          X-AppImage-Homepage=https://github.com/zmzai-cloud/zheye
+          X-AppImage-Name=Zheye
+          X-AppImage-Version=${VERSION}
+          X-AppImage-Arch=x86_64
+          X-AppImage-UpdateURL=https://github.com/zmzai-cloud/zheye
+          EOF
+          desktop-file-validate "$desktop_file"
+
+          # 嵌入 AppImageUpdate 更新信息并重打包，同时生成配套 .AppImage.zsync。
           name="Zheye-${VERSION}-Linux-x86_64.AppImage"
+          update_info="gh-releases-zsync|zmzai-cloud|zheye|latest|Zheye-*-Linux-x86_64.AppImage.zsync"
+          rm -rf linux-artifacts
           mkdir -p linux-artifacts
-          cp "$src_img" "linux-artifacts/$name"
+          (
+            cd linux-artifacts
+            ARCH=x86_64 "$appimagetool_bin" --no-appstream -u "$update_info" \
+              "$repack_dir/squashfs-root" "$name"
+          )
+          test -s "linux-artifacts/$name"
+          test -s "linux-artifacts/$name.zsync"
           chmod +x "linux-artifacts/$name"
+
+          # 校验嵌入的 .upd_info 段与 .zsync 文件头。
+          readelf -p .upd_info "linux-artifacts/$name" | grep -Fq "$update_info"
+          grep -a -Fq "Filename: $name" "linux-artifacts/$name.zsync"
+
           (cd linux-artifacts && sha256sum "$name" > "$name.sha256")
           cat "linux-artifacts/$name.sha256"
           read -r digest _ < "linux-artifacts/$name.sha256"
+          read -r zsync_digest _ < <(sha256sum "linux-artifacts/$name.zsync")
           echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+          echo "zsync_sha256=$zsync_digest" >> "$GITHUB_OUTPUT"
 
-          # 解包校验二进制、桌面入口、图标与是否过度打包了 libwayland/libdbus。
-          inspect_dir="$(mktemp -d)"
-          trap 'rm -rf "$inspect_dir"' EXIT
+          # 二次解包重打包后的最终 AppImage，校验二进制、桌面入口与 Wayland/EGL/DBus 库。
+          inspect_dir="$work_dir/inspect"
+          mkdir -p "$inspect_dir"
           (cd "$inspect_dir" && "$GITHUB_WORKSPACE/linux-artifacts/$name" --appimage-extract >/dev/null)
           test -x "$inspect_dir/squashfs-root/usr/bin/zheye"
           ls -la "$inspect_dir/squashfs-root/"
           find "$inspect_dir/squashfs-root" -maxdepth 2 -name '*.desktop' -print -exec cat {} + -exec desktop-file-validate {} +
+          grep -Fq "X-AppImage-Version=${VERSION}" "$inspect_dir/squashfs-root/Zheye.desktop"
           echo "=== Bundled Wayland/EGL/DBus libraries ==="
           find "$inspect_dir/squashfs-root/usr/lib" -maxdepth 2 \( -name '*wayland*' -o -name '*EGL*' -o -name '*dbus*' \) -print || true
           echo "=== Linked libraries of zheye ==="
@@ -189,14 +236,15 @@ jobs:
 
       # 两个作业分别下载工件，执行或发布前都与构建作业的摘要核对。
       - &verify_appimage
-        name: Verify AppImage and checksum against the build
+        name: Verify AppImage, .zsync and checksum against the build
         id: verified
         env:
           VERSION: ${{ needs.package.outputs.version }}
           SHA256: ${{ needs.package.outputs.sha256 }}
+          ZSYNC_SHA256: ${{ needs.package.outputs.zsync_sha256 }}
         run: |
           set -euo pipefail
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ || ! "$SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ || ! "$SHA256" =~ ^[0-9a-f]{64}$ || ! "$ZSYNC_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
             echo "Invalid build version or SHA-256" >&2
             exit 1
           fi
@@ -204,11 +252,11 @@ jobs:
           name="Zheye-${VERSION}-Linux-x86_64.AppImage"
           shopt -s nullglob dotglob
           entries=(*)
-          if (( ${#entries[@]} != 2 )); then
-            echo "Expected only $name and $name.sha256" >&2
+          if (( ${#entries[@]} != 3 )); then
+            echo "Expected only $name, $name.zsync and $name.sha256" >&2
             exit 1
           fi
-          for file in "$name" "$name.sha256"; do
+          for file in "$name" "$name.zsync" "$name.sha256"; do
             if [[ ! -f "$file" || -L "$file" || ! -s "$file" ]]; then
               echo "Expected a non-empty regular file: $file" >&2
               exit 1
@@ -219,6 +267,8 @@ jobs:
             exit 1
           fi
           sha256sum -c "$name.sha256"
+          printf '%s  %s\n' "$ZSYNC_SHA256" "$name.zsync" | sha256sum -c -
+          grep -a -Fq "Filename: $name" "$name.zsync"
           echo "path=linux-artifacts/$name" >> "$GITHUB_OUTPUT"
 
       - name: Launch AppImage and verify first-run vault, DB and IPC
@@ -325,4 +375,4 @@ jobs:
         run: |
           set -euo pipefail
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" \
-            "$APPIMAGE_PATH" "$APPIMAGE_PATH.sha256" --clobber
+            "$APPIMAGE_PATH" "$APPIMAGE_PATH.zsync" "$APPIMAGE_PATH.sha256" --clobber
