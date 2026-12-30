@@ -24,7 +24,7 @@ cargo audit
 
 `cargo audit` 需要单独安装 cargo-audit。检查所有已知漏洞和维护状态告警，记录受影响的平台、更新或暂缓理由。检查过程中若改动了锁文件，重新构建并复测。
 
-0.4.0 的锁文件保留了 `zbus_names`、`zvariant` 和 `zvariant_derive` 三条停止维护提醒。它们通过 `tauri-plugin-opener` 的 Linux / BSD 专用 `zbus` 依赖引入，不进入 macOS 和 Windows 安装包。升级该插件时重新检查，暂不屏蔽告警。
+0.5.0 审计记录（2026-12-30）：Linux 实际使用的 `zbus` 已更新至 5.19.2，`zvariant` 更新至 5.15.2。锁文件审计仍报告可选依赖 `secret-service` 引入的 `zbus` 4.4.0 和 `zvariant` 4.2.0（RUSTSEC-2026-0724、0740、0741）。Linux 启用的是同步后端 `dbus-secret-service`。用 `cargo tree --workspace --locked --target <目标平台>` 核对三个发行目标，旧版均不在构建树中。锁文件另有两代 `zbus_names`、`zvariant`、`zvariant_derive` 的停止维护提醒。后续更新 opener、keyring 或更换密钥存储后端时重新审计，保留告警。
 
 ## 2. 用户路径
 
