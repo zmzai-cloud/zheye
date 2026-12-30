@@ -1278,7 +1278,7 @@ await page
   .click({ position: { x: 28, y: 14 } });
 await page.keyboard.press("Meta+A");
 await page.keyboard.insertText(
-  "---\ncard: true\ncover: ../assets/demo.svg\ncover-fit: cover\ncover-x: 50\ncover-y: 50\n---\n# 测试卡片\n\n卡片正文：用于嵌入测试。\n",
+  "---\ncard: true\ncover: ../assets/demo.svg\ncover-fit: cover\ncover-x: 50\ncover-y: 50\n---\n# 测试卡片\n\n卡片正文：用于嵌入测试。\n\n## 验证步骤\n\n核对卡片内容。\n",
 );
 await page.waitForTimeout(300);
 await page.keyboard.press("Meta+Shift+M");
@@ -1369,23 +1369,51 @@ await page.screenshot({ path: `${outDir}m4-card-reference-check.png` });
 await page.locator(".modal-actions .btn-ghost").click();
 await page.waitForTimeout(200);
 
-// M4.3: document mind map — layout modes, preview, collapse and keyboard navigation.
+// Document mind map — the editor stays usable beside the live map.
 await page.waitForTimeout(300);
 await page.keyboard.press("Meta+K");
 await page.waitForSelector(".palette", { timeout: 2000 });
 await page.locator(".palette-input-row input").fill("思维导图");
 await page.waitForTimeout(300);
 await page.keyboard.press("Enter");
-await page.waitForSelector(".mindmap-modal", { timeout: 3000 });
-// The dialog reads the current document tree in an effect after mounting.
-await page.locator(".mindmap-node").nth(2).waitFor({ state: "attached", timeout: 3000 });
+const mindmap = page.locator(".mindmap-panel");
+await mindmap.locator(".mindmap-node").nth(3).waitFor({ timeout: 3000 });
+await page.waitForFunction(() => {
+  const panel = document.querySelector(".mindmap-panel");
+  const editor = document.querySelector("#editor-scroll");
+  if (!panel || !editor || !editor.clientWidth || !editor.clientHeight) return false;
+  const pane = editor.closest(".content-card");
+  const map = panel.getBoundingClientRect();
+  const doc = editor.getBoundingClientRect();
+  // The split-pane tests leave three columns open. Check the stack in a narrow
+  // pane, and side-by-side positioning when the document has enough room.
+  return map.right <= innerWidth + 1 && map.bottom <= innerHeight + 1 &&
+    (pane.clientWidth < 580 ? doc.bottom <= map.top + 1 : doc.right <= map.left + 1);
+}, null, { timeout: 3000 });
 results.mindmapNodes = await page.locator(".mindmap-node").count();
-results.mindmapSingle = await page.locator(".mindmap-modal.is-single").count();
-await page.locator(".mindmap-mode-btn", { hasText: "双侧" }).click();
-await page.waitForTimeout(200);
-results.mindmapBoth = await page.locator(".mindmap-modal.is-both").count();
-await page.locator(".mindmap-node.kind-paragraph").first().click();
-await page.waitForTimeout(150);
+results.mindmapSingle = await page.locator(".mindmap-panel.is-single").count();
+await page.locator("#editor-scroll .tome-prose p", { hasText: "卡片正文" }).click();
+await page.locator("#editor-scroll .tome-prose p", { hasText: "卡片正文" }).evaluate((el) => {
+  // macOS End scrolls the viewport. Place the caret after the final inline node.
+  window.getSelection().collapse(el, el.childNodes.length);
+});
+await page.keyboard.press("Enter");
+await page.keyboard.insertText("导图同步检查");
+await page.locator("#editor-scroll .tome-prose p", { hasText: /^导图同步检查$/ }).waitFor({ timeout: 3000 });
+await mindmap.locator(".mindmap-node.kind-paragraph", { hasText: "导图同步检查" }).waitFor({ timeout: 3000 });
+const zoomPercent = async () => parseInt(await mindmap.locator(".mindmap-zoom-value").innerText(), 10);
+const initialZoom = await zoomPercent();
+await mindmap.locator(".mindmap-zoom-in").click();
+const zoomed = await zoomPercent();
+await mindmap.locator(".mindmap-zoom-out").click();
+results.mindmapZoom = zoomed > initialZoom && (await zoomPercent()) < zoomed;
+await mindmap.locator(".mindmap-fit").click();
+await mindmap.locator('.mindmap-mode-btn[aria-label="双侧布局"]').click();
+results.mindmapBoth = await page.locator(".mindmap-panel.is-both").count();
+await mindmap.locator(".mindmap-node.kind-paragraph", { hasText: "卡片正文" }).click();
+await page.waitForFunction(() => document.getAnimations().some((animation) =>
+  animation.id === "mindmap-target" && animation.effect?.target?.textContent?.includes("卡片正文"),
+), null, { timeout: 2000 });
 results.mindmapPreview = await page.locator(".mindmap-preview-text").innerText();
 const headingNode = page.locator(".mindmap-node.kind-heading").first();
 const headingId = await headingNode.getAttribute("data-mindmap-id");
@@ -1401,8 +1429,8 @@ results.mindmapSelectedAfterKey = await page
 results.mindmapHeadingId = headingId;
 await page.screenshot({ path: `${outDir}m4-mindmap.png` });
 await page.keyboard.press("Escape");
-await page.waitForTimeout(200);
-results.mindmapClosed = (await page.locator(".mindmap-modal").count()) === 0;
+await mindmap.waitFor({ state: "detached", timeout: 3000 });
+results.mindmapClosed = (await mindmap.count()) === 0;
 
 // M4.4: .db.md database — properties, rows, formulas, import/export and 9 views.
 await page.keyboard.press("Meta+K");
@@ -2349,7 +2377,8 @@ if (
   !results.cardEmbedMarkdown?.includes("[测试卡片](卡片/测试卡片.md?pair=1)") ||
   !results.cardDeleteWarning?.includes("引用") ||
   !results.cardDeleteWarning?.includes("卡片嵌入测试") ||
-  results.mindmapNodes < 3 ||
+  results.mindmapNodes < 4 ||
+  !results.mindmapZoom ||
   results.mindmapSingle !== 1 ||
   results.mindmapBoth !== 1 ||
   !results.mindmapPreview?.includes("卡片正文") ||

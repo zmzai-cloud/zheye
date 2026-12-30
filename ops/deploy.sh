@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 host=${ZHEYE_HOST:?Set ZHEYE_HOST to the SSH destination}
-artifacts=${1:?Pass the directory containing the two packages and SHA256SUMS.txt}
+artifacts=${1:?Pass the directory containing the desktop packages and checksums}
 version=$(node -p "require('./package.json').version")
 node scripts/release.mjs verify "$artifacts"
 base=/var/www/zheye
@@ -14,6 +14,7 @@ cp website/{index.html,style.css,demo.js,flight.svg,lake.svg,west-lake.svg,ask.j
 mkdir -p "$stage/en"
 cp website/en/{index.html,style.css,demo.js,field-notes.md,source-check.png} "$stage/en/"
 cp "$artifacts"/{SHA256SUMS.txt,Zheye-$version-Windows-x64-Setup.exe,Zheye-$version-macOS-arm64.dmg} "$stage/downloads/$version/"
+cp "$artifacts"/Zheye-"$version"-Linux-x86_64.AppImage{,.sha256,.zsync} "$stage/downloads/$version/"
 (cd "$stage/downloads/$version"; shasum -a 256 -c SHA256SUMS.txt)
 (cd "$stage"; shasum -a 256 *.* en/* downloads/*/* > .checksums)
 previous=$(ssh "$host" "readlink -f '$base/current'")

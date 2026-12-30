@@ -72,6 +72,12 @@ class LinuxRelease(unittest.TestCase):
                     values["${{ steps." + step["id"] + ".outputs." + key + " }}"] = value
         return result
 
+    def test_preuploaded_artifacts_are_preserved(self):
+        condition = jobs["package"]["if"]
+        self.assertIn("github.event_name != 'release'", condition)
+        self.assertIn("!contains(join(github.event.release.assets.*.name, ','), '-Linux-x86_64.AppImage')", condition)
+        self.assertNotIn("--clobber", workflow.read_text())
+
     def test_only_verified_pair_goes_to_the_release(self):
         self.assertEqual(release["needs"], ["package", "smoke"])
         self.assertEqual(release["if"], "github.event_name == 'release' && github.repository == 'zmzai-cloud/zheye'")
@@ -79,7 +85,7 @@ class LinuxRelease(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.log.read_text().splitlines(), [
             "release", "upload", f"v{version}", "--repo", "zmzai-cloud/zheye",
-            f"linux-artifacts/{name}", f"linux-artifacts/{name}.zsync", f"linux-artifacts/{name}.sha256", "--clobber",
+            f"linux-artifacts/{name}", f"linux-artifacts/{name}.zsync", f"linux-artifacts/{name}.sha256",
         ])
 
     def test_upload_failure_propagates(self):

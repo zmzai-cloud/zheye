@@ -1,6 +1,6 @@
 # 折页发布检查
 
-用同一份源码和锁文件制作两个安装包，先完成本地检查，再由维护者决定是否对外发布。下列校验命令不会创建标签、上传文件或部署网站。
+用同一份源码和锁文件制作三端安装包，先完成本地检查，再由维护者决定是否对外发布。下列校验命令不会创建标签、上传文件或部署网站。
 
 ## 1. 源码与版本
 
@@ -40,7 +40,7 @@ cargo audit
 在已登录的 macOS 图形会话中，对可信的本地构建执行以下命令。脚本只读挂载映像并复制到临时目录，校验版本、架构、签名和 Applications 链接。它使用 0.3.1 数据库结构创建隔离空间，启动候选应用两次，检查最近打开的中文笔记、文件内容、文档 ID 和数据库完整性。它不会覆盖已安装的应用。旧版可能主动查询系统钥匙串，脚本不会运行旧版程序。
 
 ```sh
-python3 -B scripts/smoke-macos.py target/release/bundle/dmg/折页_0.4.0_aarch64.dmg
+python3 -B scripts/smoke-macos.py target/release/bundle/dmg/折页_0.5.0_aarch64.dmg
 ```
 
 **Windows x64**　从相同候选提交手动运行 [Windows x64 installer](.github/workflows/windows.yml)。工作流在一次性 Windows 环境校验旧版安装包和程序的 SHA-256，安装 0.3.1、覆盖升级、卸载，检查两版打开中文笔记的时间、程序版本和笔记内容。安装或升级失败时查看 `Windows-x64-smoke` 工件中的阶段记录。新版安装包仅在全部检查成功后上传。
@@ -55,6 +55,8 @@ node scripts/release.mjs windows artifacts "$(git rev-parse HEAD)"
 
 更新测试基线时，同步更新 `scripts/smoke-windows.ps1` 中旧版版本号、官方安装包与包内程序的哈希，以及 `scripts/smoke-macos.py` 中的旧版数据格式。
 
+**Linux x86_64**　从同一候选提交手动运行 [Linux x86_64 AppImage](.github/workflows/linux.yml)。等待构建和 Ubuntu 24.04 启动测试全部通过。下载 Linux 工件到 `artifacts/`，保留 `Zheye-<版本>-Linux-x86_64.AppImage` 及同名 `.sha256`、`.zsync`。在发布草稿中一次上传这三份文件，确保增量元数据与官网包对应。
+
 ## 4. 汇总与校验
 
 将最终安装包放入新建的 `artifacts` 目录。macOS 文件名为 `Zheye-<版本>-macOS-arm64.dmg`，Windows 文件名为 `Zheye-<版本>-Windows-x64-Setup.exe`。请一起保留 Windows 工作流的校验文件，脚本会在存在时核对它。
@@ -65,6 +67,6 @@ node scripts/release.mjs verify artifacts
 (cd artifacts && shasum -a 256 -c SHA256SUMS.txt)
 ```
 
-缺少任一平台、文件格式标志不符或已有校验清单时，生成命令会停止。验证命令只读，要求清单恰好包含两份安装包。哈希用于比对文件内容，仍需单独核实签名和来源。若重新打包或重新签名，使用新目录重新生成清单。
+缺少任一平台、文件格式标志不符或已有校验清单时，生成命令会停止。验证命令只读，要求清单恰好包含三份安装包和 Linux 的增量更新文件。哈希用于比对文件内容，仍需单独核实签名和来源。若重新打包或重新签名，使用新目录重新生成清单。
 
-发布时将更新日志中的候选状态改为发布日期，确认 CI 和两端安装验收结果。将同一提交的标签、发行说明、两个安装包和 `SHA256SUMS.txt` 关联。发布后重新下载核对哈希，确认官网版本和历史下载可用。遇到问题时恢复上一版下载入口并保留已发布文件的校验记录。
+发布时将更新日志中的候选状态改为发布日期，确认 CI 和三端验收结果。将同一提交的标签、发行说明、三端安装包、Linux 校验与增量文件和 `SHA256SUMS.txt` 关联。发布后重新下载核对哈希，确认官网版本和历史下载可用。遇到问题时恢复上一版下载入口并保留已发布文件的校验记录。

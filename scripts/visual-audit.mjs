@@ -66,7 +66,10 @@ for (const scheme of schemes) {
     await page.screenshot({ path: `${out}/v012-${scheme}-${label}-main.png` });
     // Organize both previews using the existing browser mock.
     await page.evaluate(async () => {
+      const { ipc } = await import("/src/lib/ipc.ts");
       const { useAppStore } = await import("/src/store/app.ts");
+      await ipc.aiSaveModel({ ...await ipc.aiModelConfig(), kind: "account", accountModel: "preview-chat" });
+      await useAppStore.getState().refreshLocalAi();
       useAppStore.getState().openAiOrganize();
     });
     await page.locator(".organize-start").click();
@@ -83,6 +86,21 @@ for (const scheme of schemes) {
     await page.screenshot({ path: `${out}/v012-${scheme}-${label}-ai.png` });
     await page.keyboard.press("Meta+J");
     await page.waitForTimeout(250);
+    // Mind map and editor, side by side at every window width.
+    await page.locator("[data-mindmap-toggle]").click();
+    await page.locator(".mindmap-panel .mindmap-node.kind-root").waitFor({ timeout: 3000 });
+    await page.waitForTimeout(350);
+    const sideBySide = await page.evaluate(() => {
+      const editor = document.querySelector("#editor-scroll").getBoundingClientRect();
+      const map = document.querySelector(".mindmap-panel").getBoundingClientRect();
+      const controls = document.querySelector(".mindmap-head");
+      return editor.width > 0 && editor.right <= map.left + 1 && map.right <= innerWidth + 1 &&
+        controls.scrollWidth <= controls.clientWidth + 1;
+    });
+    if (!sideBySide) errors.push(`${label}/${scheme}: mind map layout overflow`);
+    await page.screenshot({ path: `${out}/v012-${scheme}-${label}-mindmap.png` });
+    await page.locator(".mindmap-close").click();
+    await page.locator(".mindmap-panel").waitFor({ state: "detached", timeout: 3000 });
     // Settings
     await page.keyboard.press("Meta+Comma");
     await page.waitForSelector(".settings-modal", { timeout: 3000 });
@@ -189,15 +207,6 @@ for (const scheme of schemes) {
       await page.waitForTimeout(300);
       await page.screenshot({ path: `${out}/v012-${scheme}-${label}-sync.png` });
       await page.keyboard.press("Escape");
-      await page.waitForTimeout(200);
-      // Mindmap
-      await palette(page, "思维导图");
-      await page.waitForSelector(".mindmap-modal", { timeout: 3000 });
-      await page.waitForTimeout(300);
-      await page.screenshot({ path: `${out}/v012-${scheme}-${label}-mindmap.png` });
-      await page.locator(".mindmap-modal .icon-btn, .mindmap-head .icon-btn").first().click().catch(async () => {
-        await page.keyboard.press("Escape");
-      });
       await page.waitForTimeout(200);
       // Database
       await palette(page, "新建数据库");

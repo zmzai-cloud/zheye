@@ -19,7 +19,16 @@ for (const file of ["index.html", "style.css", "demo.js", "source-check.png", "f
   if (file !== "index.html") assert(html.includes(file));
 }
 const links = page => [...page.matchAll(/href="(\/downloads\/[^"]+)"/g)].map(m => m[1]).sort();
-assert.equal(links(html).length, 3);
+const { version } = JSON.parse(read("package.json"));
+const downloads = [
+  `Zheye-${version}-macOS-arm64.dmg`,
+  `Zheye-${version}-Windows-x64-Setup.exe`,
+  `Zheye-${version}-Linux-x86_64.AppImage`,
+  "SHA256SUMS.txt",
+].map(name => `/downloads/${version}/${name}`).sort();
+assert.deepEqual(links(html), downloads);
+assert(html.includes(`Zheye for desktop · v${version}`));
+assert(cn.includes(`/releases/tag/v${version}"`));
 assert.deepEqual(links(html), links(cn));
 for (const [, id] of script.matchAll(/el\("([^"]+)"\)/g)) {
   assert.equal(html.split('id="' + id + '"').length, 2, "Expected exactly one " + id);

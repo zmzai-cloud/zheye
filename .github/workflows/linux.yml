@@ -15,6 +15,9 @@ concurrency:
 
 jobs:
   package:
+    # A published draft can already contain the verified workflow_dispatch
+    # artifacts. Never replace them with a second build or stale checksums.
+    if: github.event_name != 'release' || !contains(join(github.event.release.assets.*.name, ','), '-Linux-x86_64.AppImage')
     name: Build and verify AppImage (x86_64)
     # 宿主使用未弃用的 ubuntu-24.04，在 ubuntu:22.04 容器内构建以保持 glibc 2.35 兼容性。
     runs-on: ubuntu-24.04
@@ -375,4 +378,4 @@ jobs:
         run: |
           set -euo pipefail
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" \
-            "$APPIMAGE_PATH" "$APPIMAGE_PATH.zsync" "$APPIMAGE_PATH.sha256" --clobber
+            "$APPIMAGE_PATH" "$APPIMAGE_PATH.zsync" "$APPIMAGE_PATH.sha256"

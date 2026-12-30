@@ -101,7 +101,8 @@ details p{color:var(--muted);margin-top:14px;max-width:37em;line-height:1.9}
 #download{text-align:center;padding:78px 20px;background:linear-gradient(125deg,#f2efff,#fcfaff 52%,#fff3eb)}
 #download img{border-radius:23%;box-shadow:0 6px 17px #34227912;margin-bottom:15px}
 #download p{margin-top:14px;font-size:17px}
-#download .primary{background:#23222f;border:0;box-shadow:none}
+#download .actions{flex-wrap:wrap}
+#download .primary{white-space:nowrap;background:#23222f;border:0;box-shadow:none}
 #download .primary:hover{background:var(--violet)}
 #download .primary small{color:#ddd9eb;font-weight:400}
 #download>small{display:block;color:var(--muted);margin:24px auto 10px}

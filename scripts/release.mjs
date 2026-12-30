@@ -28,7 +28,10 @@ async function checkVersions() {
   }
   const changelog = await read("CHANGELOG.md");
   requireMatch(changelog.match(/^## (\d+\.\d+\.\d+)\b/m)?.[1] === version, "Update CHANGELOG.md first");
-  const installers = [`Zheye-${version}-macOS-arm64.dmg`, `Zheye-${version}-Windows-x64-Setup.exe`];
+  const installers = [
+    `Zheye-${version}-macOS-arm64.dmg`, `Zheye-${version}-Windows-x64-Setup.exe`,
+    `Zheye-${version}-Linux-x86_64.AppImage`,
+  ];
   const html = await read("website/index.html");
   const links = [...html.matchAll(/href="(\/downloads\/[^"]+|https:\/\/github.com\/zmzai-cloud\/zheye\/releases\/tag\/[^"]+)"/g)].map((m) => m[1]);
   const expectedLinks = [...installers, manifest].map((file) => `/downloads/${version}/${file}`);
@@ -51,7 +54,9 @@ async function checksum(dir, name) {
   // Catch common packaging mistakes (e.g. an HTML error page named .exe).
   // These container markers don't establish authenticity or architecture.
   const dmg = name.endsWith(".dmg");
-  const magic = dmg ? "koly" : "MZ";
+  const linux = name.endsWith(".AppImage");
+  const zsync = name.endsWith(".AppImage.zsync");
+  const magic = dmg ? "koly" : linux ? "\x7fELF" : zsync ? "zsync: " : "MZ";
   const offset = dmg ? length - 512 : 0;
   requireMatch(offset >= 0, `Truncated ${name}`);
   const file = await open(path, "r");
@@ -59,19 +64,28 @@ async function checksum(dir, name) {
     const header = Buffer.alloc(magic.length);
     await file.read(header, 0, header.length, offset);
     requireMatch(header.toString() === magic, `Unexpected file format for ${name}`);
+    if (zsync) {
+      const head = Buffer.alloc(4096);
+      await file.read(head, 0, head.length, 0);
+      const lines = head.toString("latin1").split("\n\n", 1)[0].split("\n");
+      const image = name.slice(0, -".zsync".length);
+      const bytes = await regularFile(join(dir, image));
+      requireMatch(lines.includes(`Filename: ${image}`) && lines.includes(`Length: ${bytes}`),
+        "Linux zsync metadata mismatch");
+    }
   } finally {
     await file.close();
   }
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) hash.update(chunk);
   const line = `${hash.digest("hex")}  ${name}`;
-  if (!dmg) {
+  if (name.endsWith(".exe") || linux) {
     const sidecar = path + ".sha256";
     try {
       await regularFile(sidecar);
-      requireMatch((await read(sidecar)).trimEnd() === line, "Windows build checksum mismatch");
+      requireMatch((await read(sidecar)).trimEnd() === line, `${linux ? "Linux" : "Windows"} build checksum mismatch`);
     } catch (error) {
-      if (error.code !== "ENOENT") throw error;
+      if (linux || error.code !== "ENOENT") throw error;
     }
   }
   return line;
@@ -110,6 +124,7 @@ async function run([command, dir, ...extra]) {
   if (command === "windows") return verifyWindows(dir, extra[0], version, installers[1]);
   const lines = [];
   for (const name of installers) lines.push(await checksum(dir, name));
+  lines.push(await checksum(dir, installers[2] + ".zsync"));
   const path = join(dir, manifest);
   if (command === "checksums") {
     await writeFile(path, lines.join("\n") + "\n", { flag: "wx" });
@@ -118,8 +133,8 @@ async function run([command, dir, ...extra]) {
     await regularFile(path);
     const actual = (await read(path)).replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
     requireMatch(actual.length === lines.length && lines.every((line) => actual.includes(line)),
-      "SHA256SUMS.txt must match both installers exactly");
-    console.log("Both installer checksums verified");
+      "SHA256SUMS.txt must match all installers and zsync exactly");
+    console.log("All installer and zsync checksums verified");
   }
 }
 

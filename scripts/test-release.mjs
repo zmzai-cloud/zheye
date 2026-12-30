@@ -14,6 +14,12 @@ function fixture(t) {
   const dmg = join(dir, `Zheye-${version}-macOS-arm64.dmg`);
   const exe = join(dir, `Zheye-${version}-Windows-x64-Setup.exe`);
   const manifest = join(dir, "SHA256SUMS.txt");
+  const linux = `Zheye-${version}-Linux-x86_64.AppImage`;
+  const image = join(dir, linux);
+  const elf = Buffer.from("\x7fELF-test");
+  writeFileSync(image, elf);
+  writeFileSync(image + ".sha256", createHash("sha256").update(elf).digest("hex") + "  " + linux + "\n");
+  writeFileSync(image + ".zsync", `zsync: 0.6.2\nFilename: ${linux}\nLength: ${elf.length}\n\n`);
   // Minimal container markers for testing the checksum tool, never bundled.
   writeFileSync(dmg, Buffer.concat([Buffer.from("koly"), Buffer.alloc(508)]));
   const run = (command, failure, ...args) => {
@@ -21,7 +27,7 @@ function fixture(t) {
     assert.equal(result.status, failure ? 1 : 0, result.stderr);
     if (failure) assert.match(result.stderr, failure);
   };
-  return { run, dmg, exe, manifest, dir };
+  return { run, dmg, exe, image, manifest, dir };
 }
 
 test("Windows evidence must match the tested commit, installer, app and preserved note", (t) => {
@@ -54,7 +60,18 @@ test("Windows evidence must match the tested commit, installer, app and preserve
   verify({}, /installer/);
 });
 
-test("checksums require a complete pair and preserve an existing manifest", (t) => {
+test("Linux metadata must match the installer before creating the manifest", (t) => {
+  const { run, exe, image } = fixture(t);
+  writeFileSync(exe, "MZ-test");
+  writeFileSync(image + ".zsync", "zsync: 0.6.2\nFilename: old.AppImage\n\n");
+  run("checksums", /Linux zsync metadata mismatch/);
+  writeFileSync(image + ".sha256", "mismatch");
+  run("checksums", /Linux build checksum mismatch/);
+  rmSync(image + ".sha256");
+  run("checksums", /ENOENT/);
+});
+
+test("checksums require all platforms and preserve an existing manifest", (t) => {
   const { run, exe, manifest } = fixture(t);
   run("checksums", /ENOENT/);
   writeFileSync(exe, "error page");
@@ -64,8 +81,8 @@ test("checksums require a complete pair and preserve an existing manifest", (t) 
   run("checksums", /EEXIST/);
   run("verify");
   writeFileSync(exe, "MZ-changed");
-  run("verify", /must match both/);
-  assert.equal(readFileSync(manifest, "utf8").trimEnd().split("\n").length, 2);
+  run("verify", /must match all/);
+  assert.equal(readFileSync(manifest, "utf8").trimEnd().split("\n").length, 4);
 });
 
 test("rejects wrong build hashes, truncated disks and unexpected manifest entries", (t) => {
@@ -79,7 +96,7 @@ test("rejects wrong build hashes, truncated disks and unexpected manifest entrie
   run("verify", /Windows build checksum mismatch/);
   rmSync(exe + ".sha256");
   writeFileSync(manifest, [...lines, lines[0]].join("\n"));
-  run("verify", /must match both/);
+  run("verify", /must match all/);
   writeFileSync(dmg, "koly");
   run("verify", /Truncated/);
 });

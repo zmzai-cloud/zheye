@@ -56,7 +56,7 @@ Open the **[one-minute source check](https://zheye.zmzai.cloud/en/?utm_source=gi
 
 ## Try It on Your Desktop
 
-1. Download the [latest release](https://github.com/zmzai-cloud/zheye/releases/latest) for **macOS (Apple Silicon, unnotarized)** or **Windows (x64, unsigned)**. Verify the installer against `SHA256SUMS.txt` on the same release page.
+1. Download the [latest release](https://github.com/zmzai-cloud/zheye/releases/latest) for **macOS (Apple Silicon, unnotarized)**, **Windows (x64, unsigned)** or **Linux (x86_64 AppImage)**. Verify the installer against `SHA256SUMS.txt` on the same release page. On Linux, make the AppImage executable before opening it. The accompanying `.zsync` file supports incremental updates via AppImageUpdate.
 2. Open **Language settings (`语言`)** to switch to English (parts of onboarding and the Hangzhou travel sample are currently in Chinese).
 3. Open a fresh test workspace, add [field-notes.md](https://zheye.zmzai.cloud/en/field-notes.md), and create a draft. Markdown editing, `[[wiki]]` backlinks, search, and local related pages work completely offline.
 4. Open **Appearance & Settings → AI & models** (`v0.4.0+`): connect **Ollama** (`http://127.0.0.1:11434/v1`), **LM Studio** (`http://127.0.0.1:1234/v1`), or any **OpenAI-compatible endpoint** without signing in — or sign in with a ZMZAI account.
