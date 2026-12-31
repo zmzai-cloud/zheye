@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { FileText, X } from "lucide-react";
 
 import { ipc } from "../lib/ipc";
@@ -11,28 +12,37 @@ import { PageDecor } from "./PageDecor";
 import { PageFooter } from "./PageFooter";
 
 type Snapshot = Pick<PageContent, "content" | "hash" | "path">;
+const PaneEditor = memo(PageEditor);
 
 // Retain the last committed document in this column while focus moves. A
 // filesystem notification can refresh it, but switching alone needs no preview read.
 function usePaneDocument(path: string | null) {
   const spaceId = useAppStore((s) => s.activeSpaceId);
   const vaultTick = useAppStore((s) => s.vaultTick);
-  const live = useAppStore((s) => s.page?.path === path ? s.page : null);
-  const [snapshot, setSnapshot] = useState<{
+  const live = useAppStore(useShallow((s) => s.page?.path === path
+    ? { path, content: s.page.content, hash: s.page.hash } : null));
+  type PaneSnapshot = {
     spaceId: string; path: string; tick: number; page: Snapshot | null;
-  }>();
+  };
+  // Retaining the already rendered live document should not force another
+  // synchronous pane render on every switch or save. Only async reads need one.
+  const retained = useRef<PaneSnapshot | null>(null);
+  const [read, setRead] = useState<PaneSnapshot>();
+  const snapshot = retained.current ?? read;
   const match = snapshot?.path === path && snapshot.spaceId === spaceId ? snapshot : undefined;
 
   useLayoutEffect(() => {
     if (!live || !spaceId || !path) return;
-    setSnapshot({ spaceId, path, tick: vaultTick, page: live });
+    retained.current = { spaceId, path, tick: vaultTick, page: live };
   }, [live, spaceId, path, vaultTick]);
 
   useEffect(() => {
     if (!spaceId || !path || live || match?.tick === vaultTick) return;
     let cancelled = false;
     const accept = (page: Snapshot | null) => {
-      if (!cancelled) setSnapshot({ spaceId, path, tick: vaultTick, page });
+      if (cancelled) return;
+      retained.current = null;
+      setRead({ spaceId, path, tick: vaultTick, page });
     };
     void ipc.vaultRead(spaceId, path).then(accept, () => accept(null));
     return () => { cancelled = true; };
@@ -54,7 +64,7 @@ export function DocumentPane({ pane, active, split, toolbar, guide, outline, pan
 }) {
   const pageWidth = useAppStore((s) => s.pageWidth);
   const page = usePaneDocument(pane.path);
-  const activate = () => void useAppStore.getState().activatePane(pane.id);
+  const activate = useCallback(() => void useAppStore.getState().activatePane(pane.id), [pane.id]);
   const preview = active ? undefined : page ?? undefined;
   return (
     <section
@@ -92,7 +102,7 @@ export function DocumentPane({ pane, active, split, toolbar, guide, outline, pan
               {active && page.path.toLowerCase().endsWith(".db.md") ? (
                 <DatabaseView />
               ) : (
-                <PageEditor preview={preview} onActivate={activate} />
+                <PaneEditor preview={preview} onActivate={activate} />
               )}
               {active && <PageFooter />}
             </>

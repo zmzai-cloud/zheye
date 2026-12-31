@@ -86,6 +86,20 @@ try {
   await reader.setContent(readFileSync(html, "utf8"));
   assert.equal(await reader.locator("main img").count(), 1);
   assert.equal(await reader.locator('main a[href="https://example.org/reference"]').count(), 1);
+  await reader.setViewportSize({ width: 320, height: 640 });
+  await reader.emulateMedia({ reducedMotion: "reduce" });
+  assert.ok(await reader.evaluate(() => {
+    const row = document.querySelector("table tr");
+    for (let i = 0; i < 6; i++) row.append(row.cells[0].cloneNode(true));
+    return getComputedStyle(document.documentElement).scrollBehavior === "auto" &&
+      document.documentElement.scrollWidth <= innerWidth &&
+      ["pre", "table"].every(selector => {
+        const box = document.querySelector(selector);
+        box.scrollLeft = 20;
+        return box.scrollLeft > 0;
+      });
+  }), "Long code and wide tables must scroll independently on small screens");
+  await reader.emulateMedia({ reducedMotion: "no-preference" });
   await ui("只读链接").click();
   await ui("创建分享链接").click();
   const input = page.getByLabel("分享链接", { exact: true });
@@ -113,6 +127,10 @@ try {
   }
   assert.doesNotMatch(await reader.innerText("main"), /Task item checkbox/);
   assert.match(await reader.innerText("main"), /☑ 相机/);
+  if (!live) {
+    assert.equal(await reader.locator("li.task-item").count(), 2);
+    assert.equal(await reader.locator("li.task-item").first().evaluate(el => getComputedStyle(el).listStyleType), "none");
+  }
   await reader.locator("summary").click();
   await reader.locator("details a").last().click();
   assert.ok(reader.url().endsWith("#h1"));
@@ -121,9 +139,75 @@ try {
   await page.keyboard.press("Meta+ArrowDown");
   await page.keyboard.insertText("第二版");
   assert.ok(!(await reader.content()).includes("第二版"));
+  await page.keyboard.press("Shift+ArrowLeft");
+  await page.keyboard.press("Shift+ArrowLeft");
+  const caret = () => page.evaluate(() => {
+    const s = getSelection();
+    return {
+      editor: document.activeElement.matches("#editor-scroll .tome-prose"),
+      at: s.focusOffset,
+      selected: s.toString(),
+      text: s.focusNode?.textContent?.slice(0, 60),
+    };
+  });
+  const beforePreview = await caret();
+  assert.ok(beforePreview.editor);
+  assert.ok(beforePreview.selected);
+  const reads = [];
+  let sent = 0;
+  page.on("request", (req) => {
+    if (req.url() !== url) return;
+    if (req.method() === "GET") reads.push(!req.headers().authorization && !req.headers().cookie && !req.headers().referer);
+    if (req.method() === "PUT") sent++;
+  });
   await ui("分享").click();
+  if (!live) {
+    await page.context().grantPermissions(["clipboard-write"], { origin: await findBaseUrl() });
+    await page.locator(".share-panel .sh-copy").click();
+    await page.getByText("链接已复制").waitFor();
+  }
+  await ui("预览本地稿").click();
+  assert.match(await preview.locator("main").innerText(), /第二版/);
+  assert.equal(reads.length, 0, "Local preview must not access the link");
+  assert.equal(sent, 0, "Copy and preview must not publish changes");
+  if (!live) {
+    await page.route(url, route => route.fulfill({
+      contentType: "text/html",
+      body: '<header id="top"></header><main><img src="https://example.org/blocked.png"></main>',
+    }), { times: 1 });
+    await ui("读者所见").click();
+    await page.getByText("无法识别分享内容，请稍后重试。").waitFor();
+    assert.equal(await page.locator(".share-panel iframe").count(), 0);
+    await ui("重试").click();
+  } else await ui("读者所见").click();
+  assert.doesNotMatch(await preview.locator("main").innerText(), /第二版/);
+  assert.ok(reads.length && reads.every(Boolean), "Link preview must be anonymous");
+  await ui("本地稿").click();
+  assert.match(await preview.locator("main").innerText(), /第二版/);
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.activeElement?.textContent === "预览本地稿");
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.activeElement?.matches("#editor-scroll .tome-prose"));
+  assert.deepEqual(await caret(), beforePreview, "Closing preview should restore the editing position");
+  await ui("分享").click();
+  await page.setViewportSize({ width: 900, height: 600 });
+  await page.waitForTimeout(250);
+  assert.ok(await page.locator(".share-panel").evaluate(panel => {
+    const rect = panel.getBoundingClientRect();
+    return rect.top > 0 && rect.bottom <= innerHeight && rect.left >= 0 &&
+      rect.right <= innerWidth && panel.scrollHeight <= panel.clientHeight + 1;
+  }), "Published actions must fit the minimum desktop window");
+  await ui("读者所见").click();
+  assert.doesNotMatch(await preview.locator("main").innerText(), /第二版/);
+  await ui("返回").click();
+  await page.waitForFunction(() => document.activeElement?.textContent === "读者所见");
+  assert.equal(sent, 0);
   await ui("更新分享内容").click();
   await page.getByText("内容已更新，链接不变").waitFor({ timeout: 48000 });
+  assert.equal(sent, 1);
+  await ui("读者所见").click();
+  assert.match(await preview.locator("main").innerText(), /第二版/);
+  await ui("返回").click();
   assert.equal(await input.inputValue(), url);
   assert.equal((await reader.goto(url)).status(), 200);
   assert.ok((await reader.content()).includes("第二版"));

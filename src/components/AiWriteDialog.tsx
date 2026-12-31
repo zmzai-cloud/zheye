@@ -166,7 +166,10 @@ function WritePopover({ state }: { state: AiWriteState }) {
 
   return (
     <div className="ai-write-layer" onMouseDown={(event) => {
-      if (event.target === event.currentTarget && !streaming) close();
+      if (event.target !== event.currentTarget) return;
+      // Dismissing on mousedown must not place a new caret behind the popover.
+      event.preventDefault();
+      if (!streaming) close();
     }}>
       <div className="ai-write-modal" role="dialog" aria-modal="true" aria-label="AI 写作"
         ref={dialog} tabIndex={-1} onKeyDown={onKey}>

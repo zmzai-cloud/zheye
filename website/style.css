@@ -120,6 +120,8 @@ aside{padding:12px}article{padding-inline:6%}
 .art{background-position:50% 15%;mask-image:linear-gradient(#000 46%,transparent 70%)}
 }
 @media(max-width:850px){
+#download .actions{gap:10px}
+#download .primary{padding-inline:14px;font-size:14px;gap:7px}
 .window,.window.noRail,.window.noAsk,.window.noRail.noAsk{grid-template-columns:minmax(0,1fr) 36%;grid-template-rows:46px 52px minmax(0,1fr)}
 .window.noAsk{grid-template-columns:1fr 0}
 .lights,.space,.local,.label,#sidebar{display:none}

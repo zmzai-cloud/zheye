@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   EditorContent,
   Extension,
@@ -8,8 +8,9 @@ import {
   useEditor,
   type Editor,
   type NodeViewProps,
+  type UseEditorOptions,
 } from "@tiptap/react";
-import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
+import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { closeHistory } from "@tiptap/pm/history";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
@@ -26,6 +27,7 @@ import { WebEmbed } from "./WebEmbed";
 import { expandWebLinks, linkParagraph, pastedFrame, webTarget } from "../lib/webEmbed";
 import { ImagePreview } from "./ImagePreview";
 import { reducedMotion, settle, trackCaret } from "../lib/motion";
+import { rememberPosition, resumePosition, savedSelection, type ReadingPosition } from "../lib/readingPosition";
 import { inlineMarks, serializeMarkdown } from "../lib/inlineMarks";
 import { TaskListWithFastMarkdown } from "../lib/fastTaskList";
 import { TableWithFastMarkdown } from "../lib/fastTable";
@@ -99,56 +101,72 @@ function SourceLoadError() {
   return <></>;
 }
 
+// Node views are portals under EditorContent. Carry the pane's path with them
+// without reconfiguring every ProseMirror plugin when the filename changes.
+const DocumentPath = createContext("");
+
 function ImageNodeView({ node, selected, editor }: NodeViewProps) {
   const src = typeof node.attrs.src === "string" ? node.attrs.src : "";
   const alt = typeof node.attrs.alt === "string" ? node.attrs.alt : "";
   const [resolved, setResolved] = useState<string | null>(null);
   const [preview, setPreview] = useState<HTMLImageElement | null>(null);
   const [assetTick, setAssetTick] = useState(0);
+  const [loadingAsset, setLoadingAsset] = useState(true);
   const activeSpaceId = useAppStore((s) => s.activeSpaceId);
-  const attrs = editor.options.editorProps.attributes;
-  const documentPath = typeof attrs === "function" ? undefined : attrs?.["data-page-path"];
-  const pagePath = useAppStore((s) => documentPath ?? s.page?.path ?? null);
+  const pagePath = useContext(DocumentPath);
   const openWhiteboard = useAppStore((s) => s.openWhiteboard);
   const isWhiteboard = src.toLowerCase().endsWith(".excalidraw.svg");
   const darkBoard = useDrawingTheme(isWhiteboard) === "dark" && isWhiteboard;
   const boardPath = isWhiteboard && pagePath ? resolveAssetSpacePath(pagePath, src) : undefined;
-  const editBoard = (el: HTMLElement) => {
+  const beforeClick = useRef<ReadingPosition | null>(null);
+  const stopAligning = useRef<ReturnType<typeof resumePosition>>(undefined);
+  useEffect(() => () => stopAligning.current?.(), [editor, boardPath]);
+  const editBoard = (el: HTMLElement, pointer = false) => {
     if (!boardPath || !editor.isEditable) return;
-    void openWhiteboard(boardPath, el.closest<HTMLElement>(".is-whiteboard") ?? undefined);
+    // Restore only an active writing position in this same view. Keyboard
+    // navigation from a thumbnail returns to the thumbnail instead.
+    const saved = beforeClick.current;
+    const doc = editor.state.doc;
+    const resume = pointer && saved?.visible ? () => {
+      if (editor.isDestroyed || !editor.isEditable || editor.state.doc !== doc) return;
+      const scroll = editor.view.dom.closest<HTMLElement>(".editor-scroll");
+      if (scroll) stopAligning.current = resumePosition(editor, scroll, saved);
+    } : undefined;
+    beforeClick.current = null;
+    void openWhiteboard(boardPath, el.closest<HTMLElement>(".is-whiteboard") ?? undefined, resume);
   };
 
   useEffect(() => {
     if (!boardPath) return;
     const onUpdated = (e: Event) => {
-      if ((e as CustomEvent).detail === boardPath) setAssetTick(value => value + 1);
+      if ((e as CustomEvent).detail === boardPath) {
+        // Keep the last thumbnail on screen while the saved scene is rendered.
+        // A share created during this interval must wait for the new picture.
+        setLoadingAsset(true);
+        setAssetTick(value => value + 1);
+      }
     };
     window.addEventListener("tome-asset-updated", onUpdated);
     return () => window.removeEventListener("tome-asset-updated", onUpdated);
   }, [boardPath]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     let cancelled = false;
-    if (!src) {
-      setResolved(null);
+    const direct = /^(https?:|data:)/.test(src);
+    if (!src || direct || !activeSpaceId || !pagePath) {
+      setLoadingAsset(false);
+      setResolved(direct ? src : null);
       return;
     }
-    if (/^(https?:|data:)/.test(src)) {
-      setResolved(src);
-      return;
-    }
-    if (!activeSpaceId || !pagePath) {
-      setResolved(null);
-      return;
-    }
+    setLoadingAsset(true);
     ipc
       .vaultReadAsset(activeSpaceId, pagePath, src)
       .then(url => isWhiteboard && !cancelled ? boardPreview(url, darkBoard) : url)
+      .catch(() => null)
       .then((url) => {
-        if (!cancelled) setResolved(url);
-      })
-      .catch(() => {
-        if (!cancelled) setResolved(null);
+        if (cancelled) return;
+        setResolved(url);
+        setLoadingAsset(false);
       });
     return () => {
       cancelled = true;
@@ -160,11 +178,24 @@ function ImageNodeView({ node, selected, editor }: NodeViewProps) {
       className={`tome-image-node${selected ? " is-selected" : ""}${isWhiteboard ? " is-whiteboard" : ""}`}
       data-drag-handle
       data-board-path={boardPath}
+      aria-busy={loadingAsset || undefined}
+      onPointerEnter={boardPath && editor.isEditable ? () => {
+        // Warm the editor on intent. A failed preload is retried on actual open.
+        void import("./WhiteboardEditor").catch(() => undefined);
+      } : undefined}
+      onMouseDownCapture={(event: React.MouseEvent) => {
+        // The first click of a double-click selects the image itself.
+        if (!boardPath || event.detail > 1 || event.button !== 0 || !editor.isEditable) return;
+        const scroll = editor.view.dom.closest<HTMLElement>(".editor-scroll");
+        beforeClick.current = scroll && editor.view.hasFocus() && editor.state.selection instanceof TextSelection
+          ? rememberPosition(editor, scroll, useAppStore.getState().page?.hash ?? "")
+          : null;
+      }}
       onDoubleClick={(event: React.MouseEvent) => {
         if (!isWhiteboard || !activeSpaceId || !pagePath) return;
         event.preventDefault();
         event.stopPropagation();
-        editBoard(event.currentTarget as HTMLElement);
+        editBoard(event.currentTarget as HTMLElement, true);
       }}
     >
       {resolved ? (
@@ -188,7 +219,7 @@ function ImageNodeView({ node, selected, editor }: NodeViewProps) {
       )}
       {isWhiteboard && editor.isEditable && (
         <button type="button" className="wb-edit" onMouseDown={event => event.preventDefault()}
-          onClick={event => editBoard(event.currentTarget)}>编辑白板</button>
+          onClick={event => editBoard(event.currentTarget, event.detail > 0)}>编辑白板</button>
       )}
       {preview && <ImagePreview source={preview} onClose={() => setPreview(null)} />}
       {alt && <figcaption>{alt}</figcaption>}
@@ -233,11 +264,25 @@ function parseEditorDocument(editor: Editor, markdown: string) {
 function replaceEditorDocument(
   editor: Editor,
   markdown: string,
-  options: { history: boolean; emitUpdate: boolean },
+  options: {
+    history: boolean;
+    emitUpdate: boolean;
+    parsed?: EditorState["doc"];
+    caret?: ReadingPosition | "start";
+  },
 ) {
   try {
-    const doc = parseEditorDocument(editor, markdown);
+    const doc = options.parsed ?? parseEditorDocument(editor, markdown);
     const tr = editor.state.tr.replaceWith(0, editor.state.doc.content.size, doc.content);
+    // The document and its range belong in one transaction. Dispatching a
+    // second selection forces ProseMirror to reconcile the view all over again.
+    if (options.caret) {
+      const selection = options.caret === "start" ? undefined : savedSelection(tr.doc, options.caret);
+      if (selection) tr.setSelection(selection);
+      else if (tr.doc.firstChild?.inlineContent) tr.setSelection(TextSelection.create(tr.doc, 1));
+      // resumePosition rechecks the range after any trailing paragraph added
+      // by plugins. If normalization changed the size, stay at the start.
+    }
     if (options.history) {
       closeHistory(tr);
     } else {
@@ -245,11 +290,13 @@ function replaceEditorDocument(
     }
     if (!options.emitUpdate) tr.setMeta("preventUpdate", true);
     editor.view.dispatch(tr);
+    return doc;
   } catch {
     editor.commands.setContent(markdown, {
       contentType: "markdown",
       emitUpdate: options.emitUpdate,
     });
+    if (options.caret === "start" && editor.state.doc.firstChild?.inlineContent) editor.commands.setTextSelection(1);
   }
 }
 
@@ -411,6 +458,16 @@ function flattenPagePaths(nodes: TreeNode[], out: string[] = []): string[] {
   return out;
 }
 
+// ProseMirror asks for decorations on selection and focus changes too. These
+// depend only on the immutable document, so retain just the last result per view.
+function documentDecorations(build: (doc: EditorState["doc"]) => DecorationSet) {
+  let cached: { doc: EditorState["doc"]; result: DecorationSet } | undefined;
+  return ({ doc }: EditorState) => {
+    if (cached?.doc !== doc) cached = { doc, result: build(doc) };
+    return cached.result;
+  };
+}
+
 const 折页Links = Extension.create({
   name: "tomeLinks",
   addProseMirrorPlugins() {
@@ -418,9 +475,9 @@ const 折页Links = Extension.create({
       new Plugin({
         key: new PluginKey("tomeLinks"),
         props: {
-          decorations(state) {
+          decorations: documentDecorations((doc) => {
             const decorations: Decoration[] = [];
-            state.doc.descendants((node, pos, parent) => {
+            doc.descendants((node, pos, parent) => {
               if (!node.isText) return;
               if (parent?.type.name === "codeBlock") return;
               if (node.marks.some((mark) => mark.type.name === "code")) return;
@@ -451,8 +508,8 @@ const 折页Links = Extension.create({
                 );
               }
             });
-            return DecorationSet.create(state.doc, decorations);
-          },
+            return DecorationSet.create(doc, decorations);
+          }),
           handleClick(_view, _pos, event) {
             const target = event.target as HTMLElement | null;
             const wikiElement = target?.closest?.("[data-wikilink]") as HTMLElement | null;
@@ -500,9 +557,9 @@ const 折页Callouts = Extension.create({
       new Plugin({
         key: new PluginKey("tomeCallouts"),
         props: {
-          decorations(state) {
+          decorations: documentDecorations((doc) => {
             const decorations: Decoration[] = [];
-            state.doc.descendants((node, pos) => {
+            doc.descendants((node, pos) => {
               if (node.type.name !== "blockquote") return;
               const first = node.firstChild;
               if (!first || !first.isTextblock) return;
@@ -523,8 +580,8 @@ const 折页Callouts = Extension.create({
                 }),
               );
             });
-            return DecorationSet.create(state.doc, decorations);
-          },
+            return DecorationSet.create(doc, decorations);
+          }),
         },
       }),
     ];
@@ -933,6 +990,7 @@ function computeDocInfo(editor: Editor, fallbackTitle: string) {
 }
 
 interface BlockHandleState {
+  compact: boolean;
   topPos: number;
   nodeSize: number;
   isText: boolean;
@@ -1007,6 +1065,12 @@ export function PageEditor({ preview, onActivate }: {
   const frontmatterRef = useRef("");
   const loadedVersionRef = useRef(-1);
   const loadedFile = useRef<{ spaceId: string | null; path: string; hash: string } | null>(null);
+  const positions = useRef(new Map<string, ReadingPosition>());
+  // Immutable parsed input only, never the live doc, history, view or selection.
+  // Always re-read disk and compare exact bytes before reusing a parse.
+  const parsedPages = useRef(new Map<string, {
+    source: string; markdown: string; doc: EditorState["doc"];
+  }>());
   const pendingCaret = useRef<number | null>(null);
   const statsTimerRef = useRef<number | null>(null);
   const editorRef = useRef<Editor | null>(null);
@@ -1019,7 +1083,10 @@ export function PageEditor({ preview, onActivate }: {
     left: number;
     top: number;
     below: boolean;
+    room: number;
   } | null>(null);
+  const selecting = useRef(false);
+  const bubbleDismissed = useRef(false);
   const [tick, setTick] = useState(0);
   const [blockHandle, setBlockHandle] = useState<BlockHandleState | null>(null);
   const [blockDrop, setBlockDrop] = useState<{
@@ -1076,18 +1143,28 @@ export function PageEditor({ preview, onActivate }: {
       return;
     }
     const rect = dom.getBoundingClientRect();
+    const pane = view.dom.closest(".editor-scroll")?.getBoundingClientRect();
+    if (!pane || rect.top < pane.top || rect.top >= pane.bottom - 22) {
+      setBlockHandle(null);
+      return;
+    }
+    // In a narrow gutter the grip keeps the same block actions, including insertion.
+    const compact = rect.left - pane.left < 58;
+    const line = node.isTextblock ? parseFloat(getComputedStyle(dom).lineHeight) : 0;
     const next: BlockHandleState = {
+      compact,
       topPos,
       nodeSize: node.nodeSize,
       isText: node.isTextblock,
-      left: rect.left - 58,
-      top: rect.top + (node.isTextblock ? 2 : 5),
+      left: Math.max(pane.left + 1, rect.left - (compact ? 26 : 57)),
+      top: rect.top + ((line || 34) - 28) / 2,
       nodeType: node.type.name,
     };
     setBlockHandle((prev) =>
       prev &&
       prev.topPos === next.topPos &&
       prev.nodeType === next.nodeType &&
+      prev.compact === compact && prev.nodeSize === next.nodeSize &&
       Math.abs(prev.left - next.left) < 1 &&
       Math.abs(prev.top - next.top) < 1
         ? prev
@@ -1101,7 +1178,7 @@ export function PageEditor({ preview, onActivate }: {
       if (!active) return;
       const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
       const items: MenuItem[] = [];
-      if (active.isActive("table")) {
+      if (handle.nodeType === "table") {
         const tableStart = handle.topPos + 2;
         items.push(
           {
@@ -1375,6 +1452,7 @@ export function PageEditor({ preview, onActivate }: {
   }, []);
 
   const updateBubble = useCallback((editor: Editor) => {
+    if (selecting.current || bubbleDismissed.current || editor.isDestroyed) return;
     const { selection } = editor.state;
     const inSource = selection.$from.sameParent(selection.$to) && selection.$from.parent.type.name === "codeBlock";
     if (selection.empty || inSource || ("node" in selection && selection.$from.nodeAfter?.type.name === "image")) {
@@ -1382,43 +1460,46 @@ export function PageEditor({ preview, onActivate }: {
       return;
     }
     const domSelection = window.getSelection();
-    if (!domSelection || domSelection.rangeCount === 0) {
+    const pane = editor.view.dom.closest(".editor-scroll")?.getBoundingClientRect();
+    if (!pane || !domSelection?.rangeCount ||
+        !editor.view.dom.contains(domSelection.anchorNode) ||
+        !editor.view.dom.contains(domSelection.focusNode)) {
       setBubble(null);
       return;
     }
-    const scroller = document.getElementById("editor-scroll")?.getBoundingClientRect();
-    const rects = Array.from(domSelection.getRangeAt(0).getClientRects()).filter(
-      (rect) => rect.width > 0 && rect.height > 0,
+    // Keep the toolbar in the active pane and off the selected lines whenever possible.
+    const visible = Array.from(domSelection.getRangeAt(0).getClientRects()).filter(
+      r => r.width > 0 && r.height > 0 && r.bottom > pane.top + 4 && r.top < pane.bottom - 4 &&
+        r.right > pane.left && r.left < pane.right,
     );
-    // A wrapped or multi-paragraph selection has many rects; anchor to the
-    // first part that is actually on screen instead of the bounding box.
-    const anchor = rects.find((rect) =>
-      scroller ? rect.bottom > scroller.top + 4 && rect.top < scroller.bottom - 4 : true,
-    );
-    if (!anchor) {
+    if (!visible.length) {
       setBubble(null);
       return;
     }
-    const below = anchor.top < (scroller?.top ?? 0) + 96;
-    const left = Math.min(
-      Math.max(anchor.left + anchor.width / 2, 190),
-      window.innerWidth - 190,
-    );
-    const top = below ? anchor.bottom + 10 : anchor.top - 10;
-    setBubble((previous) =>
-      previous && previous.left === left && previous.top === top && previous.below === below
-        ? previous
-        : { left, top, below },
+    const first = visible[0];
+    const last = visible[visible.length - 1];
+    const room = Math.floor(pane.width - 16);
+    const height = room < 362 ? 68 : 37;
+    const below = first.top - pane.top < height + 14;
+    const anchor = below ? last : first;
+    const center = anchor.left + anchor.width / 2;
+    const edge = Math.min(182, room / 2) + 8;
+    const left = Math.max(pane.left + edge, Math.min(center, pane.right - edge));
+    const top = below ? Math.min(last.bottom + 9, pane.bottom - height - 6) : first.top - 9;
+    setBubble((prev) =>
+      prev && prev.left === left && prev.top === top && prev.below === below && prev.room === room
+        ? prev
+        : { left, top, below, room },
     );
   }, []);
 
-  const editor = useEditor({
+  // Tiptap updates the whole view when editorProps changes by reference.
+  const options = useMemo<UseEditorOptions>(() => ({
     extensions: editorExtensions,
     editable: !readOnly,
     editorProps: {
       attributes: {
         class: inactive ? "tome-prose pane-preview-prose" : "tome-prose",
-        "data-page-path": pagePath,
         spellcheck: "false",
       },
       handleDOMEvents: { selectstart: handleNativeSelectStart },
@@ -1493,7 +1574,8 @@ export function PageEditor({ preview, onActivate }: {
         return true;
       },
     },
-  });
+  }), [inactive, readOnly]);
+  const editor = useEditor(options);
 
   editorRef.current = inactive ? null : editor;
 
@@ -1532,11 +1614,13 @@ export function PageEditor({ preview, onActivate }: {
       scrollToHeading: (pos) => {
         const doc = editor.state.doc;
         if (pos < 0 || pos > doc.content.size) return;
-        editor.chain().focus().setTextSelection(pos + 1).run();
+        // focus() on the Tiptap chain queues a second scroll on the next frame.
+        editor.chain().setMeta("outlineJump", true).setTextSelection(pos + 1).run();
+        editor.view.focus();
         const dom = editor.view.nodeDOM(pos);
         if (dom instanceof HTMLElement) {
           const reduce = reducedMotion().matches;
-          dom.scrollIntoView({ block: "start", behavior: reduce ? "auto" : "smooth" });
+          dom.scrollIntoView({ block: "start", behavior: reduce ? "instant" : "smooth" });
           if (!reduce) dom.animate([
             { backgroundColor: "var(--accent-soft)", offset: 0 },
             { backgroundColor: "var(--accent-soft)", offset: 0.55 },
@@ -1564,32 +1648,22 @@ export function PageEditor({ preview, onActivate }: {
         }
         return null;
       },
-      replaceInPage: (query, replacement, all) => {
-        if (sourceModeRef.current) return 0;
-        if (!query) return 0;
-        const matches: Array<{ from: number; to: number }> = [];
-        editor.state.doc.descendants((node, pos) => {
-          if (!node.isText) return;
-          const text = node.text ?? "";
-          let index = text.indexOf(query);
-          while (index >= 0) {
-            matches.push({ from: pos + index, to: pos + index + query.length });
-            index = text.indexOf(query, index + query.length);
-          }
-        });
-        if (matches.length === 0) return 0;
-        const selected = all
-          ? matches
-          : [
-              matches.find((match) => match.from >= editor.state.selection.from) ??
-                matches[0],
-            ];
-        const tr = editor.state.tr;
-        for (let i = selected.length - 1; i >= 0; i -= 1) {
-          tr.insertText(replacement, selected[i].from, selected[i].to);
+      replaceInPage: (query, replacement, ranges) => {
+        if (sourceModeRef.current || !editor.isEditable || !query || !ranges.length) return 0;
+        // Use the actual highlight, never a second search from an unrelated caret.
+        // Reject the entire edit if a range is stale or inside a rendered widget.
+        const { view, state } = editor;
+        const tr = closeHistory(state.tr);
+        for (let i = ranges.length - 1; i >= 0; i--) {
+          const { startContainer, startOffset, endContainer, endOffset } = ranges[i];
+          if (startContainer !== endContainer || !view.dom.contains(startContainer)) return 0;
+          const from = view.posAtDOM(startContainer, startOffset);
+          const to = view.posAtDOM(endContainer, endOffset);
+          if (from < 0 || to <= from || state.doc.textBetween(from, to).toLowerCase() !== query.toLowerCase()) return 0;
+          tr.insertText(replacement, from, to);
         }
-        editor.view.dispatch(tr);
-        return selected.length;
+        view.dispatch(tr);
+        return ranges.length;
       },
       getSelection: () => {
         if (sourceModeRef.current) return null;
@@ -1650,10 +1724,15 @@ export function PageEditor({ preview, onActivate }: {
             const nodes = lines.map((line) =>
               schema.nodes.paragraph.create(null, line ? schema.text(line) : undefined),
             );
-            if (nodes.length > 0) tr.insert(insertPos, nodes);
+            tr.insert(insertPos, nodes);
+            // Inserting a sibling doesn't move the source selection. Continue
+            // in the final new paragraph, including an empty final line.
+            tr.setSelection(TextSelection.create(tr.doc, tr.mapping.map(insertPos) - 1));
           }
           editor.view.dispatch(tr.scrollIntoView());
-          editor.commands.focus();
+          // Keep the very next keystroke independently undoable.
+          editor.view.dispatch(closeHistory(editor.state.tr));
+          editor.view.focus();
           // Highlighting must never change the outcome of an already applied edit.
           if (CSS.highlights && typeof Highlight !== "undefined") {
             const applied = editor.state.doc;
@@ -1746,12 +1825,24 @@ export function PageEditor({ preview, onActivate }: {
         editor.view.dispatch(closeHistory(tr).insert(doc.content.size, quote).scrollIntoView());
         return true;
       },
-      insertImage: (src, alt) => {
+      insertWhiteboard: (src, alt) => {
+        if (sourceModeRef.current || !editor.isEditable) return null;
         try {
-          editor.chain().focus().insertContent({ type: "image", attrs: { src, alt } }).run();
-          return true;
+          // One undo step. Keep a distinct writing line even in front of an
+          // existing paragraph, so the first keystroke cannot replace the image.
+          const inserted = editor.chain().focus().insertContent([
+            { type: "image", attrs: { src, alt } },
+            { type: "paragraph" },
+          ]).run();
+          if (!inserted) return null;
+          const { doc, selection } = editor.state;
+          return () => {
+            if (editor.isDestroyed || !editor.isEditable || editor.state.doc !== doc) return;
+            editor.view.dispatch(editor.state.tr.setSelection(selection).scrollIntoView());
+            editor.view.focus();
+          };
         } catch {
-          return false;
+          return null;
         }
       },
     });
@@ -1846,16 +1937,40 @@ export function PageEditor({ preview, onActivate }: {
     loadedVersionRef.current = pageVersion;
     const keepView = sameFile && previous.hash === page.hash && !fromSource && (entering || inactive);
     const scroller = editor.view.dom.closest<HTMLElement>(".editor-scroll, .pane-preview-scroll");
-    const atTop = scroller?.scrollTop === 0;
+    if (previous?.spaceId !== spaceId) {
+      positions.current.clear();
+      parsedPages.current.clear();
+    } else if (!sameFile && previous && scroller && !inactive && !sourceModeRef.current) {
+      const recent = positions.current;
+      recent.delete(previous.path);
+      recent.set(previous.path, rememberPosition(editor, scroller, previous.hash));
+      if (recent.size > 50) recent.delete(recent.keys().next().value!);
+    }
+    const remembered = !sameFile && !preview && state.page?.resumeView && !sourceModeRef.current
+      ? positions.current.get(page.path) : undefined;
+    const saved = remembered?.hash === page.hash ? remembered : undefined;
     if (!keepView) {
+      const atTop = scroller?.scrollTop === 0;
       pendingCaret.current = null;
+      setBubble(null);
+      const cache = parsedPages.current;
+      const hit = cache.get(page.path);
+      cache.delete(page.path);
+      const cached = hit?.source === page.content && hit.doc.type.schema === editor.schema ? hit : undefined;
       const { frontmatter, body } = splitFrontmatter(page.content);
       frontmatterRef.current = frontmatter;
-      replaceEditorDocument(editor, body ? prepareMarkdownForEditor(body) : "", {
+      const markdown = cached?.markdown ?? (body ? prepareMarkdownForEditor(body) : "");
+      const doc = replaceEditorDocument(editor, markdown, {
         history: false,
         emitUpdate: false,
+        parsed: cached?.doc,
+        caret: preview || state.selectNewTitle ? undefined : saved ?? "start",
       });
-      if (atTop && scroller) scroller.scrollTop = 0;
+      if (doc && page.content.length <= 64 * 1024) {
+        cache.set(page.path, { source: page.content, markdown, doc });
+        if (cache.size > 6) cache.delete(cache.keys().next().value!);
+      }
+      if (!saved && (atTop || !sameFile) && scroller) scroller.scrollTop = 0;
     }
     if (preview) return;
 
@@ -1864,8 +1979,13 @@ export function PageEditor({ preview, onActivate }: {
     const caret = pendingCaret.current;
     pendingCaret.current = null;
     const first = editor.state.doc.firstChild;
+    let stopRestoring: (() => void) | undefined;
     if (selectTitle && !sourceModeRef.current && editor.isEditable && first?.type.name === "heading") {
       editor.commands.setTextSelection({ from: 1, to: 1 + first.content.size });
+      // The automatic selection invites typing a name. A formatting palette
+      // below that line would cover the first blank paragraph.
+      bubbleDismissed.current = true;
+      setBubble(null);
       editor.view.focus();
     } else if (keepView && editor.isEditable && !sourceModeRef.current) {
       if (caret != null) {
@@ -1873,14 +1993,15 @@ export function PageEditor({ preview, onActivate }: {
         editor.view.dispatch(tr.setSelection(TextSelection.near(doc.resolve(caret))));
       }
       editor.view.focus();
-    } else if (!keepView && first?.inlineContent) {
-      editor.commands.setTextSelection(1);
+    } else if (saved && scroller) {
+      stopRestoring = resumePosition(editor, scroller, saved);
     }
     if (sourceModeRef.current) {
       sourceTextRef.current = page.content;
       setSourceText(page.content);
     }
     refreshStats(editor, true);
+    return stopRestoring;
   }, [editor, pageVersion, pagePath, pageHash, spaceId, preview, inactive, refreshStats]);
 
   useLayoutEffect(() => {
@@ -1890,12 +2011,19 @@ export function PageEditor({ preview, onActivate }: {
       markDirty();
       refreshStats(editor);
       updateSlash(editor);
+      // A format command can change the active marks without moving the range.
+      if (!editor.state.selection.empty && !selecting.current && !bubbleDismissed.current) {
+        setTick((n) => n + 1);
+      }
     };
-    const handleSelection = () => {
-      updateSlash(editor);
-      updateBubble(editor);
-      setTick((n) => n + 1);
-      if (useAppStore.getState().typewriterMode) {
+    const handleSelection = ({ transaction }: { transaction: Transaction }) => {
+      bubbleDismissed.current = false;
+      if (!transaction.docChanged) updateSlash(editor);
+      if (!selecting.current) {
+        updateBubble(editor);
+        if (!transaction.docChanged && !editor.state.selection.empty) setTick((n) => n + 1);
+      }
+      if (!transaction.getMeta("outlineJump") && useAppStore.getState().typewriterMode) {
         try {
           const coords = editor.view.coordsAtPos(editor.state.selection.from);
           const scroller = document.getElementById("editor-scroll");
@@ -1942,16 +2070,44 @@ export function PageEditor({ preview, onActivate }: {
 
   useEffect(() => {
     if (!editor || inactive) return;
-    const scrollEl = document.getElementById("editor-scroll");
-    const onScroll = () => {
+    const scrollEl = editor.view.dom.closest(".editor-scroll");
+    if (!scrollEl) return;
+    let frame = 0;
+    const reposition = () => {
       setBlockHandle(null);
-      updateBubble(editor);
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        updateBubble(editor);
+      });
     };
-    scrollEl?.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("resize", onScroll);
+    const finishSelection = () => {
+      if (!selecting.current) return;
+      selecting.current = false;
+      reposition();
+    };
+    const observer = new ResizeObserver(reposition);
+    observer.observe(scrollEl);
+    // After Find restores focus the native range can arrive a frame later,
+    // while ProseMirror's selection has not changed at all.
+    const restored = () => {
+      if (!selecting.current && !editor.state.selection.empty && editor.view.hasFocus() &&
+          !document.getSelection()?.isCollapsed) reposition();
+    };
+    document.addEventListener("selectionchange", restored);
+    scrollEl.addEventListener("scroll", reposition, { passive: true });
+    window.addEventListener("pointerup", finishSelection, true);
+    window.addEventListener("pointercancel", finishSelection, true);
+    window.addEventListener("blur", finishSelection);
     return () => {
-      scrollEl?.removeEventListener("scroll", onScroll);
-      window.removeEventListener("resize", onScroll);
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      selecting.current = false;
+      document.removeEventListener("selectionchange", restored);
+      scrollEl.removeEventListener("scroll", reposition);
+      window.removeEventListener("pointerup", finishSelection, true);
+      window.removeEventListener("pointercancel", finishSelection, true);
+      window.removeEventListener("blur", finishSelection);
     };
   }, [editor, inactive, updateBubble]);
 
@@ -1992,8 +2148,25 @@ export function PageEditor({ preview, onActivate }: {
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
         onActivate?.();
       } : undefined}
+      onPointerDownCapture={(event) => {
+        if (readOnly || sourceMode || event.button !== 0 ||
+            !editor.view.dom.contains(event.target as Node)) return;
+        selecting.current = true;
+        setBlockHandle(null);
+        setBubble(null);
+      }}
       onKeyDownCapture={(event) => {
-        if (event.key !== " " || isImeComposing(event) || readOnly || sourceMode || reducedMotion().matches) return;
+        if (isImeComposing(event)) return;
+        if (blockHandle && editor.view.dom.contains(event.target as Node)) setBlockHandle(null);
+        if (event.key === "Escape" && bubble && !writing && !slashRef.current &&
+            !(event.target as HTMLElement).closest(".bubble-toolbar")) {
+          event.preventDefault();
+          event.stopPropagation();
+          bubbleDismissed.current = true;
+          setBubble(null);
+          return;
+        }
+        if (event.key !== " " || readOnly || sourceMode || reducedMotion().matches) return;
         const { $from, empty } = editor.state.selection;
         if (!empty || $from.parent.type.name !== "paragraph" ||
             !/^(#{1,4}|>|[-*+]|1[.)])$/.test($from.parent.textContent)) return;
@@ -2009,7 +2182,7 @@ export function PageEditor({ preview, onActivate }: {
         });
       }}
       onMouseMove={(event) => {
-        if (readOnly || sourceMode) return;
+        if (readOnly || sourceMode || writing || bubble || selecting.current || event.buttons) return;
         if ((event.target as HTMLElement).closest(".block-handle")) return;
         cancelHideHandle();
         updateBlockHandle(event.clientX, event.clientY);
@@ -2019,7 +2192,9 @@ export function PageEditor({ preview, onActivate }: {
       onDragLeaveCapture={handleBlockDragLeave}
       onDropCapture={handleBlockDrop}
     >
-      <EditorContent editor={editor} />
+      <DocumentPath.Provider value={pagePath}>
+        <EditorContent editor={editor} />
+      </DocumentPath.Provider>
       {minimap && !sourceMode && !inactive && <EditorMinimap editor={editor} />}
       {sourceMode && (
         <Suspense fallback={<div className="editor-loading" role="status">正在加载源码编辑器…</div>}>
@@ -2031,9 +2206,9 @@ export function PageEditor({ preview, onActivate }: {
           />
         </Suspense>
       )}
-      {blockHandle && !readOnly && !sourceMode && (
+      {blockHandle && !bubble && !writing && !readOnly && !sourceMode && (
         <div
-          className="block-handle"
+          className={blockHandle.compact ? "block-handle is-compact" : "block-handle"}
           style={{ left: blockHandle.left, top: blockHandle.top }}
           onMouseEnter={cancelHideHandle}
           onMouseLeave={scheduleHideHandle}
@@ -2116,7 +2291,7 @@ export function PageEditor({ preview, onActivate }: {
       {bubble && !writing && !readOnly && !sourceMode && (
         <div
           className={`bubble-toolbar${bubble.below ? " is-below" : ""}${bubble.top > window.innerHeight * 0.55 ? " menu-above" : ""}`}
-          style={{ left: bubble.left, top: bubble.top }}
+          style={{ left: bubble.left, top: bubble.top, maxWidth: bubble.room }}
           data-tick={tick}
           onMouseDown={(event) => {
             if ((event.target as HTMLElement).closest("input, textarea, select")) return;

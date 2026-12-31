@@ -20,16 +20,29 @@ for (const file of ["index.html", "style.css", "demo.js", "source-check.png", "f
 }
 const links = page => [...page.matchAll(/href="(\/downloads\/[^"]+)"/g)].map(m => m[1]).sort();
 const { version } = JSON.parse(read("package.json"));
-const downloads = [
+const files = [
   `Zheye-${version}-macOS-arm64.dmg`,
   `Zheye-${version}-Windows-x64-Setup.exe`,
   `Zheye-${version}-Linux-x86_64.AppImage`,
   "SHA256SUMS.txt",
-].map(name => `/downloads/${version}/${name}`).sort();
+];
+const downloads = files.map(name => `/downloads/${version}/${name}`).sort();
 assert.deepEqual(links(html), downloads);
 assert(html.includes(`Zheye for desktop · v${version}`));
 assert(cn.includes(`/releases/tag/v${version}"`));
 assert.deepEqual(links(html), links(cn));
+for (const page of [cn, html]) {
+  const setup = page.match(/<a [^>]*href="[^"]+-Windows-x64-Setup\.exe"[^>]*>(.*?)<\/a>/s);
+  assert(setup && /\sdownload[\s=>]/.test(setup[0]) && setup[1].includes(".exe"),
+    "Windows download must identify the .exe installer and download it directly");
+}
+for (const path of ["README.md", "README.en.md"]) {
+  const guide = read(path);
+  for (const file of files) {
+    const url = `https://github.com/zmzai-cloud/zheye/releases/download/v${version}/${file}`;
+    assert(guide.includes(`(${url})`), `Update ${path} download for ${file}`);
+  }
+}
 for (const [, id] of script.matchAll(/el\("([^"]+)"\)/g)) {
   assert.equal(html.split('id="' + id + '"').length, 2, "Expected exactly one " + id);
 }

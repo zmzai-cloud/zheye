@@ -6,8 +6,8 @@ import { ipc, isIpcError } from "../lib/ipc";
 export function useWhiteboardSave(
   api: RefObject<ExcalidrawImperativeAPI | null>, spaceId: string, path: string,
 ) {
-  const [status, setStatus] = useState("自动保存");
-  const [failed, setFailed] = useState(false);
+  const [status, setStatus] = useState<"自动保存" | "待保存" | "保存中…" | "已保存" | "保存失败">("自动保存");
+  const [errorMessage, setErrorMessage] = useState("");
   const [count, setCount] = useState(0);
   const timer = useRef<number | undefined>(undefined);
   const fingerprint = useRef<string | null>(null);
@@ -26,7 +26,7 @@ export function useWhiteboardSave(
         if (!board) return false;
         const target = revision.current;
         const { viewBackgroundColor, gridSize, gridModeEnabled } = board.getAppState();
-        setFailed(false);
+        setErrorMessage("");
         setStatus("保存中…");
         try {
           await ipc.whiteboardSave(spaceId, path, {
@@ -37,8 +37,8 @@ export function useWhiteboardSave(
           window.dispatchEvent(new CustomEvent("tome-asset-updated", { detail: path }));
         } catch (error) {
           const payload = await isIpcError(error);
-          setFailed(true);
-          setStatus(payload?.message || "保存失败，请重试");
+          setErrorMessage(payload?.message || "暂时无法保存白板");
+          setStatus("保存失败");
           return false;
         }
       }
@@ -58,7 +58,9 @@ export function useWhiteboardSave(
     setCount(elements.filter(el => !el.isDeleted).length);
     if (initial) return;
     revision.current++;
-    setStatus("待保存");
+    // The running drain will pick up this revision too. Keep the busy indicator
+    // until all writes have settled, and keep failures visible until a retry.
+    if (!pending.current) setStatus(current => current === "保存失败" ? current : "待保存");
     clearTimeout(timer.current);
     timer.current = window.setTimeout(save, 650);
   };
@@ -74,5 +76,5 @@ export function useWhiteboardSave(
       document.removeEventListener("visibilitychange", visibility);
     };
   }, [save]);
-  return { save, change, status, failed, count };
+  return { save, change, status, errorMessage, count };
 }

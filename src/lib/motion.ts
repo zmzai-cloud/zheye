@@ -1,5 +1,7 @@
 /** Navigation is interruptible. Editing always stays with the native selection. */
-export const settle = "cubic-bezier(0.2, 0.85, 0.27, 1)";
+export const settle = "cubic-bezier(.24,.58,.22,1)";
+// Large moves need a gentler first frame than a caret or a pressed button.
+export const panelEase = "cubic-bezier(.3,.13,.24,1)";
 
 export function reducedMotion() {
   return window.matchMedia("(prefers-reduced-motion: reduce)");

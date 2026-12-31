@@ -64,7 +64,10 @@ export async function send(item: Share, snapshot?: Snapshot, days = 7) {
     if (!res.ok) {
       if (method === "POST" && [400, 413, 429, 507].includes(res.status))
         localStorage.removeItem(prefix + item.secret);
-      if (res.status === 410) throw Error("分享已过期，请重新创建。");
+      if (res.status === 410) {
+        localStorage.removeItem(prefix + item.secret);
+        throw Error("分享已过期，请重新创建。");
+      }
       if (res.status === 413) throw Error("页面过大，请减少图片或发送离线文件。");
       if (res.status === 429) throw Error("操作频繁，请稍后再试。");
       throw Error("分享服务暂时不可用，请稍后重试。");
@@ -91,7 +94,7 @@ export function newSecret() {
   ).join("");
 }
 
-export function reader(snapshot: Snapshot) {
+export function reader(snapshot: Pick<Snapshot, "title" | "body">) {
   const title = document.createElement("span");
   title.textContent = snapshot.title;
   const icon = btoa(Array.from(new TextEncoder().encode(logo), (b) => String.fromCharCode(b)).join(""));
@@ -102,7 +105,7 @@ export function reader(snapshot: Snapshot) {
 }
 
 /** srcDoc inherits the app URL, so anchor links need an explicit document base. */
-export function previewReader(snapshot: Snapshot) {
+export function previewReader(snapshot: Pick<Snapshot, "title" | "body">) {
   return reader(snapshot).replace("<meta charset", '<base href="about:srcdoc"><meta charset');
 }
 
@@ -111,6 +114,39 @@ const tags = new Set(
     " ",
   ),
 );
+
+/** Fetch only on an explicit reader preview. Never send the management key or the draft. */
+export async function publishedReader(id: string, signal: AbortSignal) {
+  if (!/^[a-f0-9]{40}$/.test(id)) throw Error("无法识别此链接。");
+  const res = await fetch(endpoint + id, {
+    signal, credentials: "omit", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer",
+  });
+  if (res.status === 404 || res.status === 410) throw Error("链接已失效或被撤销。");
+  if (!res.ok || !res.headers.get("Content-Type")?.startsWith("text/html")) {
+    throw Error("暂时无法读取分享链接。");
+  }
+  // The live reader is a static HTML page. Keep network markup inert, accept
+  // only the reader vocabulary, and render it in our local sandboxed template.
+  const doc = document.createElement("template");
+  doc.innerHTML = await res.text();
+  const main = doc.content.querySelector("main");
+  const invalid = "无法识别分享内容，请稍后重试。";
+  if (!main || !doc.content.querySelector("header#top")) throw Error(invalid);
+  for (const el of main.querySelectorAll("*")) {
+    const name = el.localName;
+    if (!tags.has(name) && !["a", "img", "details", "summary"].includes(name)) throw Error(invalid);
+    for (const { name: attr, value } of el.attributes) {
+      if (name === "img" && (attr === "alt" ||
+          (attr === "src" && /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/]+=*$/.test(value)))) continue;
+      if (name === "a" && (attr === "rel" ||
+          (attr === "href" && /^(#h\d+$|https?:\/\/)/i.test(value)))) continue;
+      if ((name === "h2" || name === "h3") && attr === "id" && /^h\d+$/.test(value)) continue;
+      if (name === "li" && attr === "class" && value === "task-item") continue;
+      throw Error(invalid);
+    }
+  }
+  return previewReader({ title: main.querySelector("h1")?.textContent || "只读文档", body: main.innerHTML });
+}
 
 /** Rebuild from visible content only. Never serialize editor attributes, SVG source or nested frames. */
 export function capture(root: HTMLElement, title: string): Snapshot {
@@ -198,7 +234,10 @@ export function capture(root: HTMLElement, title: string): Snapshot {
     node.childNodes.forEach((child) => append(child, target));
     if (node.matches("li")) {
       const check = node.querySelector<HTMLInputElement>(":scope > label input[type=checkbox]");
-      if (check) (target.querySelector("p") ?? target).prepend(check.checked ? "☑ " : "☐ ");
+      if (check) {
+        target.className = "task-item";
+        (target.querySelector("p") ?? target).prepend(check.checked ? "☑ " : "☐ ");
+      }
     }
   }
   root.childNodes.forEach((node) => append(node, out));

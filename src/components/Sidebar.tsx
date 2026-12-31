@@ -1,6 +1,7 @@
 import { AccountButton } from "./AccountButton";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useShallow } from "zustand/react/shallow";
 import {
   ChevronRight,
   Columns2,
@@ -24,6 +25,7 @@ import { useT } from "../lib/i18n";
 import { isImeComposing } from "../lib/keyboard";
 import { openBeside, useAppStore, type MenuItem } from "../store/app";
 import type { SpaceEntry, TreeNode } from "../lib/types";
+import "./SidebarMotion.css";
 
 export function SidebarToggle({ collapsed = false }: { collapsed?: boolean }) {
   const t = useT();
@@ -69,7 +71,7 @@ function pageMenu(path: string): MenuItem[] {
   return [
     {
       label: "打开",
-      onSelect: () => void store.openPage(path),
+      onSelect: () => void store.openPage(path, { resumeView: true }),
     },
     {
       label: "在右侧分屏打开",
@@ -228,37 +230,41 @@ function FolderPreview({
 function FolderBranch({ open, children }: { open: boolean; children: React.ReactNode }) {
   const [mounted, setMounted] = useState(open);
   const branch = useRef<HTMLDivElement>(null);
-  const active = useRef<Animation | null>(null);
+  const active = useRef<{ animation: Animation; from: number; to: number } | null>(null);
   const previous = useRef(open);
 
   useLayoutEffect(() => {
     const element = branch.current;
     if (!element || previous.current === open) return;
+    const running = active.current;
+    const from = running
+      ? running.from + (running.to - running.from) * (running.animation.effect?.getComputedTiming().progress ?? 1)
+      : Number(previous.current);
+    const to = Number(open);
+    running?.animation.cancel();
     previous.current = open;
     const reduced = reducedMotion();
-    if (reduced.matches) {
-      active.current?.cancel();
+    if (reduced.matches || Math.abs(to - from) < .01) {
       active.current = null;
+      delete element.dataset.disclosing;
       setMounted(open);
       return;
     }
     if (open) setMounted(true);
-    // Reverse the running disclosure in place on rapid clicks.
-    if (active.current) {
-      active.current.reverse();
-    } else {
-      const animation = element.animate([
-        { gridTemplateRows: "0fr", opacity: 0 },
-        { gridTemplateRows: "1fr", opacity: 1 },
-      ], { duration: 180, direction: open ? "normal" : "reverse", easing: settle, id: "folder-disclosure" });
-      active.current = animation;
-      animation.onfinish = () => {
-        if (active.current !== animation) return;
-        active.current = null;
-        setMounted(previous.current);
-      };
-    }
-    const finish = () => active.current?.finish();
+    // Retarget the visible fraction. Playing the easing backwards ends in a snap.
+    element.dataset.disclosing = "";
+    const animation = element.animate([
+      { gridTemplateRows: `${from}fr`, opacity: from },
+      { gridTemplateRows: `${to}fr`, opacity: to },
+    ], { duration: 110 + 130 * Math.abs(to - from), easing: settle, id: "folder-disclosure" });
+    active.current = { animation, from, to };
+    animation.onfinish = () => {
+      if (active.current?.animation !== animation) return;
+      active.current = null;
+      delete element.dataset.disclosing;
+      setMounted(open);
+    };
+    const finish = () => animation.finish();
     reduced.addEventListener("change", finish);
     return () => reduced.removeEventListener("change", finish);
   }, [open]);
@@ -270,6 +276,184 @@ function FolderBranch({ open, children }: { open: boolean; children: React.React
     </div>
   );
 }
+
+function showMenu(event: React.MouseEvent, items: MenuItem[]) {
+  event.preventDefault();
+  event.stopPropagation();
+  useAppStore.getState().openMenu(event.clientX, event.clientY, items);
+}
+
+const handleDragStart = (event: React.DragEvent, node: TreeNode) => {
+  const { selectedPaths, activeSpaceId } = useAppStore.getState();
+  event.currentTarget.classList.add("is-lifted");
+  const paths = selectedPaths.includes(node.path)
+    ? selectedPaths
+    : [node.path];
+  event.dataTransfer.setData("application/x-tome-paths", JSON.stringify(paths));
+  if (paths.length === 1 && node.kind === "page") {
+    event.dataTransfer.setData(
+      "application/x-tome-page",
+      JSON.stringify({
+        spaceId: activeSpaceId,
+        path: node.path,
+        title: displayName(node.name),
+      }),
+    );
+  }
+  event.dataTransfer.effectAllowed =
+    paths.length === 1 && node.kind === "page" ? "copyMove" : "move";
+};
+
+const isPathDrag = (event: React.DragEvent) =>
+  event.dataTransfer.types.includes("application/x-tome-paths");
+
+const dropPosition = (
+  event: React.DragEvent,
+  node: TreeNode,
+): "inside" | "before" | "after" => {
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  const rel = rect.height > 0 ? (event.clientY - rect.top) / rect.height : 0.5;
+  if (node.kind === "folder" && rel > 0.25 && rel < 0.75) return "inside";
+  return rel < 0.5 ? "before" : "after";
+};
+
+const clearDropClasses = (el: HTMLElement) => {
+  el.classList.remove("is-drop-target", "is-drop-before", "is-drop-after");
+};
+
+const handleDragOver = (event: React.DragEvent, node: TreeNode) => {
+  if (!isPathDrag(event)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  event.dataTransfer.dropEffect = "move";
+  const el = event.currentTarget as HTMLElement;
+  clearDropClasses(el);
+  const pos = dropPosition(event, node);
+  el.classList.add(
+    pos === "inside"
+      ? "is-drop-target"
+      : pos === "before"
+        ? "is-drop-before"
+        : "is-drop-after",
+  );
+};
+
+const handleDragEnter = (event: React.DragEvent) => {
+  if (!isPathDrag(event)) return;
+  event.preventDefault();
+  event.stopPropagation();
+};
+
+const handleDragLeave = (event: React.DragEvent) => {
+  const el = event.currentTarget as HTMLElement;
+  const related = event.relatedTarget as Node | null;
+  if (!related || !el.contains(related)) clearDropClasses(el);
+};
+
+const handleDrop = (event: React.DragEvent, node: TreeNode) => {
+  if (!isPathDrag(event)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const el = event.currentTarget as HTMLElement;
+  const pos = dropPosition(event, node);
+  clearDropClasses(el);
+  const raw = event.dataTransfer.getData("application/x-tome-paths");
+  if (!raw) return;
+  try {
+    const paths = JSON.parse(raw) as string[];
+    if (!Array.isArray(paths) || paths.length === 0) return;
+    const { moveEntries, moveEntriesOrdered } = useAppStore.getState();
+  if (pos === "inside") {
+      void moveEntries(paths, node.path);
+    } else {
+      void moveEntriesOrdered(paths, node.path, pos);
+    }
+  } catch {
+    // ignore malformed drag payload
+  }
+};
+
+// A page switch only changes the old and new active rows. Keep the other
+// buttons and SVGs intact, and read selection/drag state at event time.
+const PageRow = memo(function PageRow({ node, pad, active, selected, beside, canSplit }: {
+  node: TreeNode;
+  pad: number;
+  active: boolean;
+  selected: boolean;
+  beside: boolean;
+  canSplit: boolean;
+}) {
+  return (
+    <div
+      className={`tree-row tree-page${active ? " is-active" : ""}${selected ? " is-selected" : ""}`}
+      style={{ paddingLeft: pad + 15 }}
+      draggable
+      data-entry={node.path}
+      onDragStart={(event) => handleDragStart(event, node)}
+      onDragOver={(event) => handleDragOver(event, node)}
+      onDragEnter={handleDragEnter}
+      onDragLeave={handleDragLeave}
+      onDrop={(event) => handleDrop(event, node)}
+      tabIndex={0}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          useAppStore.getState().clearSelection();
+          void (event.altKey ? openBeside(node.path) : useAppStore.getState().openPage(node.path, { resumeView: true }));
+        }
+      }}
+      onClick={(event) => {
+        if (event.metaKey || event.ctrlKey) {
+          event.preventDefault();
+          useAppStore.getState().toggleSelectedPath(node.path);
+          return;
+        }
+        if (event.shiftKey) {
+          event.preventDefault();
+          useAppStore.getState().selectPathRange(node.path);
+          return;
+        }
+        useAppStore.getState().clearSelection();
+        void (event.altKey ? openBeside(node.path) : useAppStore.getState().openPage(node.path, { resumeView: true }));
+      }}
+      onContextMenu={(event) => showMenu(event, pageMenu(node.path))}
+      role="treeitem"
+      aria-selected={active || selected}
+    >
+      {active && <span aria-hidden="true" className="tree-current" />}
+      {beside ? <Columns2 size={15} className="tree-icon tree-open-beside" aria-label="已在分屏中打开" />
+        : <FileText size={15} className="tree-icon" />}
+      <span className="tree-label">{displayName(node.name)}</span>
+      {!beside && canSplit && (
+        <button
+          type="button"
+          className="row-action tree-split-action"
+          title={`在右侧分屏打开 (${isMacPlatform() ? "⌥" : "Alt + "}点击)`}
+          onClick={(event) => {
+            event.stopPropagation();
+            useAppStore.getState().clearSelection();
+            void openBeside(node.path);
+          }}
+        >
+          <Columns2 size={14} />
+        </button>
+      )}
+      <button
+        type="button"
+        className="row-action"
+        title="更多"
+        onClick={(event) => {
+          event.stopPropagation();
+          const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+          useAppStore.getState().openMenu(rect.left, rect.bottom + 4, pageMenu(node.path));
+        }}
+      >
+        <MoreHorizontal size={14} />
+      </button>
+    </div>
+  );
+});
 
 function TreeNodes({
   nodes,
@@ -283,213 +467,30 @@ function TreeNodes({
   onFolderLeave?: () => void;
 }) {
   const expanded = useAppStore((s) => s.expanded);
-  const page = useAppStore((s) => s.page);
+  const pagePath = useAppStore((s) => s.page?.path);
   const panes = useAppStore((s) => s.panes);
   const toggleExpanded = useAppStore((s) => s.toggleExpanded);
-  const openPage = useAppStore((s) => s.openPage);
   const newPage = useAppStore((s) => s.newPage);
-  const openMenu = useAppStore((s) => s.openMenu);
-  const activeSpaceId = useAppStore((s) => s.activeSpaceId);
-  const selectedPaths = useAppStore((s) => s.selectedPaths);
+  const selectedPaths = useAppStore(useShallow((s) => s.selectedPaths));
   const toggleSelectedPath = useAppStore((s) => s.toggleSelectedPath);
   const selectPathRange = useAppStore((s) => s.selectPathRange);
   const clearSelection = useAppStore((s) => s.clearSelection);
-  const moveEntries = useAppStore((s) => s.moveEntries);
-  const moveEntriesOrdered = useAppStore((s) => s.moveEntriesOrdered);
 
-  const showMenu = useCallback(
-    (event: React.MouseEvent, items: MenuItem[]) => {
-      event.preventDefault();
-      event.stopPropagation();
-      openMenu(event.clientX, event.clientY, items);
-    },
-    [openMenu],
-  );
-
-  const handleDragStart = (event: React.DragEvent, node: TreeNode) => {
-    event.currentTarget.classList.add("is-lifted");
-    const paths = selectedPaths.includes(node.path)
-      ? selectedPaths
-      : [node.path];
-    event.dataTransfer.setData("application/x-tome-paths", JSON.stringify(paths));
-    if (paths.length === 1 && node.kind === "page") {
-      event.dataTransfer.setData(
-        "application/x-tome-page",
-        JSON.stringify({
-          spaceId: activeSpaceId,
-          path: node.path,
-          title: displayName(node.name),
-        }),
-      );
-    }
-    event.dataTransfer.effectAllowed =
-      paths.length === 1 && node.kind === "page" ? "copyMove" : "move";
-  };
-
-  const isPathDrag = (event: React.DragEvent) =>
-    event.dataTransfer.types.includes("application/x-tome-paths");
-
-  const dropPosition = (
-    event: React.DragEvent,
-    node: TreeNode,
-  ): "inside" | "before" | "after" => {
-    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    const rel = rect.height > 0 ? (event.clientY - rect.top) / rect.height : 0.5;
-    if (node.kind === "folder" && rel > 0.25 && rel < 0.75) return "inside";
-    return rel < 0.5 ? "before" : "after";
-  };
-
-  const clearDropClasses = (el: HTMLElement) => {
-    el.classList.remove("is-drop-target", "is-drop-before", "is-drop-after");
-  };
-
-  const handleDragOver = (event: React.DragEvent, node: TreeNode) => {
-    if (!isPathDrag(event)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    event.dataTransfer.dropEffect = "move";
-    const el = event.currentTarget as HTMLElement;
-    clearDropClasses(el);
-    const pos = dropPosition(event, node);
-    el.classList.add(
-      pos === "inside"
-        ? "is-drop-target"
-        : pos === "before"
-          ? "is-drop-before"
-          : "is-drop-after",
-    );
-  };
-
-  const handleDragEnter = (event: React.DragEvent) => {
-    if (!isPathDrag(event)) return;
-    event.preventDefault();
-    event.stopPropagation();
-  };
-
-  const handleDragLeave = (event: React.DragEvent) => {
-    const el = event.currentTarget as HTMLElement;
-    const related = event.relatedTarget as Node | null;
-    if (!related || !el.contains(related)) clearDropClasses(el);
-  };
-
-  const handleDrop = (event: React.DragEvent, node: TreeNode) => {
-    if (!isPathDrag(event)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const el = event.currentTarget as HTMLElement;
-    const pos = dropPosition(event, node);
-    clearDropClasses(el);
-    const raw = event.dataTransfer.getData("application/x-tome-paths");
-    if (!raw) return;
-    try {
-      const paths = JSON.parse(raw) as string[];
-      if (!Array.isArray(paths) || paths.length === 0) return;
-      if (pos === "inside") {
-        void moveEntries(paths, node.path);
-      } else {
-        void moveEntriesOrdered(paths, node.path, pos);
-      }
-    } catch {
-      // ignore malformed drag payload
-    }
-  };
-
-  return (
-    <>
-      {nodes.map((node) => {
-        const pad = 10 + level * 16;
-        const selected = selectedPaths.includes(node.path);
-        if (node.kind === "folder") {
-          const isExpanded = expanded[node.path] !== false;
-          const toggleFolder = () => {
-            // A disclosure click supersedes the pending hover preview.
-            onFolderLeave?.();
-            toggleExpanded(node.path);
-          };
-          return (
-            <div key={node.path} className="tree-group">
-              <div
-                className={`tree-row tree-folder${selected ? " is-selected" : ""}`}
-                style={{ paddingLeft: pad }}
-                draggable
-                data-entry={node.path}
-                onDragStart={(event) => handleDragStart(event, node)}
-                onDragOver={(event) => handleDragOver(event, node)}
-                onDragEnter={handleDragEnter}
-                onDragLeave={handleDragLeave}
-                onDrop={(event) => handleDrop(event, node)}
-                onMouseEnter={(event) => onFolderEnter?.(event, node)}
-                onMouseLeave={onFolderLeave}
-                tabIndex={0}
-                onKeyDown={(event) => {
-                  if (event.target !== event.currentTarget) return;
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    toggleFolder();
-                  } else if (event.key === "ArrowRight") {
-                    event.preventDefault();
-                    if (!isExpanded) toggleFolder();
-                  } else if (event.key === "ArrowLeft") {
-                    event.preventDefault();
-                    if (isExpanded) toggleFolder();
-                  }
-                }}
-                onClick={(event) => {
-                  if (event.metaKey || event.ctrlKey) {
-                    event.stopPropagation();
-                    toggleSelectedPath(node.path);
-                    return;
-                  }
-                  if (event.shiftKey) {
-                    event.stopPropagation();
-                    selectPathRange(node.path);
-                    return;
-                  }
-                  clearSelection();
-                  toggleFolder();
-                }}
-                onContextMenu={(event) => showMenu(event, folderMenu(node.path))}
-                role="treeitem"
-                aria-expanded={isExpanded}
-                aria-selected={selected}
-              >
-                <span className="tree-chevron">
-                  <ChevronRight size={13} />
-                </span>
-                <Folder size={15} className="tree-icon" />
-                <span className="tree-label">{node.name}</span>
-                <button
-                  type="button"
-                  className="row-action"
-                  title="在此文件夹新建页面"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    void newPage(node.path);
-                  }}
-                >
-                  <Plus size={14} />
-                </button>
-              </div>
-              {node.children && node.children.length > 0 && (
-                <FolderBranch open={isExpanded}>
-                  <TreeNodes
-                    nodes={node.children}
-                    level={level + 1}
-                    onFolderEnter={onFolderEnter}
-                    onFolderLeave={onFolderLeave}
-                  />
-                </FolderBranch>
-              )}
-            </div>
-          );
-        }
-        const active = page?.path === node.path;
-        const beside = !active && panes.some((pane) => pane.path === node.path);
-        return (
+  const rows = nodes.map((node) => {
+    const pad = 10 + level * 16;
+    const selected = selectedPaths.includes(node.path);
+    if (node.kind === "folder") {
+      const isExpanded = expanded[node.path] !== false;
+      const toggleFolder = () => {
+        // A disclosure click supersedes the pending hover preview.
+        onFolderLeave?.();
+        toggleExpanded(node.path);
+      };
+      return (
+        <div key={node.path} className="tree-group">
           <div
-            key={node.path}
-            className={`tree-row tree-page${active ? " is-active" : ""}${selected ? " is-selected" : ""}`}
-            style={{ paddingLeft: pad + 15 }}
+            className={`tree-row tree-folder${selected ? " is-selected" : ""}`}
+            style={{ paddingLeft: pad }}
             draggable
             data-entry={node.path}
             onDragStart={(event) => handleDragStart(event, node)}
@@ -497,88 +498,127 @@ function TreeNodes({
             onDragEnter={handleDragEnter}
             onDragLeave={handleDragLeave}
             onDrop={(event) => handleDrop(event, node)}
+            onMouseEnter={(event) => onFolderEnter?.(event, node)}
+            onMouseLeave={onFolderLeave}
             tabIndex={0}
             onKeyDown={(event) => {
               if (event.target !== event.currentTarget) return;
               if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
-                clearSelection();
-                void (event.altKey ? openBeside(node.path) : openPage(node.path));
+                toggleFolder();
+              } else if (event.key === "ArrowRight") {
+                event.preventDefault();
+                if (!isExpanded) toggleFolder();
+              } else if (event.key === "ArrowLeft") {
+                event.preventDefault();
+                if (isExpanded) toggleFolder();
               }
             }}
             onClick={(event) => {
               if (event.metaKey || event.ctrlKey) {
-                event.preventDefault();
+                event.stopPropagation();
                 toggleSelectedPath(node.path);
                 return;
               }
               if (event.shiftKey) {
-                event.preventDefault();
+                event.stopPropagation();
                 selectPathRange(node.path);
                 return;
               }
               clearSelection();
-              void (event.altKey ? openBeside(node.path) : openPage(node.path));
+              toggleFolder();
             }}
-            onContextMenu={(event) => showMenu(event, pageMenu(node.path))}
+            onContextMenu={(event) => showMenu(event, folderMenu(node.path))}
             role="treeitem"
-            aria-selected={active || selected}
+            aria-expanded={isExpanded}
+            aria-selected={selected}
           >
-            {active && <span aria-hidden="true" className="tree-current" />}
-            {beside ? <Columns2 size={15} className="tree-icon tree-open-beside" aria-label="已在分屏中打开" />
-              : <FileText size={15} className="tree-icon" />}
-            <span className="tree-label">{displayName(node.name)}</span>
-            {!beside && panes.length < 4 && (
-              <button
-                type="button"
-                className="row-action tree-split-action"
-                title={`在右侧分屏打开 (${isMacPlatform() ? "⌥" : "Alt + "}点击)`}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  clearSelection();
-                  void openBeside(node.path);
-                }}
-              >
-                <Columns2 size={14} />
-              </button>
-            )}
+            <span className="tree-chevron">
+              <ChevronRight size={13} />
+            </span>
+            <Folder size={15} className="tree-icon" />
+            <span className="tree-label">{node.name}</span>
             <button
               type="button"
               className="row-action"
-              title="更多"
+              title="在此文件夹新建页面"
               onClick={(event) => {
                 event.stopPropagation();
-                const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-                openMenu(rect.left, rect.bottom + 4, pageMenu(node.path));
+                void newPage(node.path);
               }}
             >
-              <MoreHorizontal size={14} />
+              <Plus size={14} />
             </button>
           </div>
-        );
-      })}
-    </>
-  );
+          {node.children && node.children.length > 0 && (
+            <FolderBranch open={isExpanded}>
+              <TreeNodes
+                nodes={node.children}
+                level={level + 1}
+                onFolderEnter={onFolderEnter}
+                onFolderLeave={onFolderLeave}
+              />
+            </FolderBranch>
+          )}
+        </div>
+      );
+    }
+    const active = pagePath === node.path;
+    const beside = !active && panes.some((pane) => pane.path === node.path);
+    return (
+      <PageRow key={node.path} node={node} pad={pad} active={active}
+        selected={selected} beside={beside} canSplit={panes.length < 4} />
+    );
+  });
+
+  // Keep the real keyboard/drag targets, but let the browser skip layout of
+  // offscreen page runs. Folders have variable height and stay independent.
+  if (nodes.length < 48) return rows;
+  const groups: React.ReactNode[] = [];
+  for (let i = 0; i < nodes.length;) {
+    const start = i++;
+    if (nodes[start].kind === "page") {
+      while (i < nodes.length && nodes[i].kind === "page" && i - start < 24) i++;
+    }
+    if (i - start < 8) {
+      groups.push(...rows.slice(start, i));
+    } else {
+      groups.push(
+        <div className="tree-run" key={`run:${nodes[start].path}`} role="presentation"
+          style={{ "--rows": i - start } as React.CSSProperties}>
+          {rows.slice(start, i)}
+        </div>,
+      );
+    }
+  }
+  return groups;
 }
 
 function SidebarResizer() {
   const onMouseDown = useCallback((event: React.MouseEvent) => {
     event.preventDefault();
-    const store = useAppStore.getState();
-    let lastWidth = store.sidebarWidth;
+    const start = useAppStore.getState().sidebarWidth;
+    let lastWidth = start;
+    let frame = 0;
     const handleMove = (move: MouseEvent) => {
-      lastWidth = move.clientX;
-      useAppStore.getState().setSidebarWidth(lastWidth, false);
+      lastWidth = start + move.clientX - event.clientX;
+      if (!frame) frame = requestAnimationFrame(() => {
+        frame = 0;
+        useAppStore.getState().setSidebarWidth(lastWidth, false);
+      });
     };
     const handleUp = () => {
+      cancelAnimationFrame(frame);
       window.removeEventListener("mousemove", handleMove);
       window.removeEventListener("mouseup", handleUp);
+      window.removeEventListener("blur", handleUp);
       document.body.classList.remove("is-resizing");
       useAppStore.getState().setSidebarWidth(lastWidth, true);
     };
     document.body.classList.add("is-resizing");
     window.addEventListener("mousemove", handleMove);
     window.addEventListener("mouseup", handleUp);
+    window.addEventListener("blur", handleUp);
   }, []);
   return <div className="sidebar-resizer" onMouseDown={onMouseDown} />;
 }
@@ -694,20 +734,34 @@ function useTreeMotion(tree: TreeNode[], spaceId: string | null) {
   const root = useRef<HTMLDivElement>(null);
   const currentPath = useAppStore((s) => s.page?.path);
   const previousRow = useRef<HTMLElement | null>(null);
+  const selection = useRef<{ animation: Animation; delta: number } | null>(null);
   const offsets = useRef(new Map<string, number>());
-  const expanded = useAppStore((s) => s.expanded);
+  // Navigation copies expanded even if no folder changed. Keep geometry cached.
+  const expanded = useAppStore(useShallow((s) => s.expanded));
 
   useLayoutEffect(() => {
     const active = root.current?.querySelector<HTMLElement>(".tree-page.is-active") ?? null;
     const previous = previousRow.current;
     previousRow.current = active;
-    if (!active || !previous?.isConnected || previous === active || reducedMotion().matches) return;
-    const delta = previous.getBoundingClientRect().top - active.getBoundingClientRect().top;
-    if (Math.abs(delta) > 320) return;
-    active.querySelector(".tree-current")?.animate(
+    if (previous === active) return;
+    // React has removed the old marker by now. Carry its in-flight translation
+    // into the next row so even A → B → A starts at the last visible position.
+    const flight = selection.current;
+    const remaining = flight ? flight.delta * (1 - (flight.animation.effect?.getComputedTiming().progress ?? 1)) : 0;
+    flight?.animation.cancel();
+    selection.current = null;
+    const marker = active?.querySelector(".tree-current");
+    if (!active || !marker || !previous?.isConnected || reducedMotion().matches) return;
+    const delta = previous.getBoundingClientRect().top + remaining - active.getBoundingClientRect().top;
+    if (Math.abs(delta) > 320 || Math.abs(delta) < 1) return;
+    const animation = marker.animate(
       [{ transform: `translateY(${delta}px)` }, { transform: "none" }],
       { duration: 270, easing: settle, id: "tree-selection" },
     );
+    selection.current = { animation, delta };
+    animation.onfinish = () => {
+      if (selection.current?.animation === animation) selection.current = null;
+    };
   }, [currentPath, expanded, tree]);
 
   useLayoutEffect(() => {
@@ -721,7 +775,7 @@ function useTreeMotion(tree: TreeNode[], spaceId: string | null) {
     const previous = offsets.current;
     const rows = list.querySelectorAll<HTMLElement>("[data-entry]");
     // Avoid a layout pass over very large expanded vaults.
-    if (rows.length > 400) {
+    if (rows.length > 400 || list.querySelector(".tree-run")) {
       previous.clear();
       return;
     }
@@ -743,12 +797,17 @@ function useTreeMotion(tree: TreeNode[], spaceId: string | null) {
   return root;
 }
 
-export function Sidebar() {
+// Dragging changes the frame, not the file tree or the account menu.
+function SidebarFrame({ children }: { children: React.ReactNode }) {
+  const width = useAppStore(s => s.sidebarWidth);
+  return <aside className="sidebar" style={{ width }}>{children}</aside>;
+}
+
+export const Sidebar = memo(function Sidebar() {
   const t = useT();
   const spaces = useAppStore((s) => s.spaces);
   const activeSpaceId = useAppStore((s) => s.activeSpaceId);
   const tree = useAppStore((s) => s.tree);
-  const sidebarWidth = useAppStore((s) => s.sidebarWidth);
   const treeRef = useTreeMotion(tree, activeSpaceId);
   const activeSpace = spaces.find((s) => s.id === activeSpaceId) ?? null;
 
@@ -771,7 +830,7 @@ export function Sidebar() {
   const openPageAction = useAppStore((s) => s.openPage);
   const removePin = useAppStore((s) => s.removePin);
   const setSpaceIcon = useAppStore((s) => s.setSpaceIcon);
-  const selectedPaths = useAppStore((s) => s.selectedPaths);
+  const selectedPaths = useAppStore(useShallow((s) => s.selectedPaths));
   const clearSelection = useAppStore((s) => s.clearSelection);
   const trashSelected = useAppStore((s) => s.trashSelected);
   const moveEntriesOrderedRoot = useAppStore((s) => s.moveEntriesOrdered);
@@ -779,13 +838,19 @@ export function Sidebar() {
   const previewOpenTimer = useRef<number | null>(null);
   const previewCloseTimer = useRef<number | null>(null);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    const cancel = () => {
       if (previewOpenTimer.current) window.clearTimeout(previewOpenTimer.current);
       if (previewCloseTimer.current) window.clearTimeout(previewCloseTimer.current);
-    },
-    [],
-  );
+    };
+    const unsubscribe = useAppStore.subscribe((next, prev) => {
+      if (next.sidebarCollapsed && !prev.sidebarCollapsed) {
+        cancel();
+        setFolderPreview(null);
+      }
+    });
+    return () => { unsubscribe(); cancel(); };
+  }, []);
 
   useEffect(() => {
     if (selectedPaths.length === 0) return;
@@ -925,7 +990,7 @@ export function Sidebar() {
   };
 
   return (
-    <aside className="sidebar" style={{ width: sidebarWidth }}>
+    <SidebarFrame>
       <div className="sidebar-top" data-tauri-drag-region>
         <div className="sidebar-brand">
           <span className="brand-mark" aria-hidden="true" />
@@ -1004,12 +1069,12 @@ export function Sidebar() {
                 type="button"
                 className="pinned-row"
                 title={`置顶 · ${path}`}
-                onClick={() => void openPageAction(path)}
+                onClick={() => void openPageAction(path, { resumeView: true })}
                 onContextMenu={(event) => {
                   event.preventDefault();
                   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
                   openMenu(rect.left, rect.bottom, [
-                    { label: "打开", onSelect: () => void openPageAction(path) },
+                    { label: "打开", onSelect: () => void openPageAction(path, { resumeView: true }) },
                     { label: "取消置顶", onSelect: () => void removePin(path) },
                   ]);
                 }}
@@ -1165,8 +1230,8 @@ export function Sidebar() {
           onClose={() => setFolderPreview(null)}
         />
       )}
-    </aside>
+    </SidebarFrame>
   );
-}
+});
 
 export { SpaceIcon };

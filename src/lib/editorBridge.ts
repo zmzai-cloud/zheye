@@ -11,7 +11,7 @@ export type ParagraphTarget = HTMLElement | "loading" | "changed" | "ambiguous" 
 type FindParagraph = (version: number, markdown: string) => ParagraphTarget;
 let findParagraphFn: FindParagraph | null = null;
 let getBlockSnippetFn: (() => string | null) | null = null;
-let replaceInPageFn: ((query: string, replacement: string, all: boolean) => number) | null = null;
+let replaceInPageFn: ((query: string, replacement: string, ranges: Range[]) => number) | null = null;
 let getSelectionFn: (() => EditorSelectionInfo | null) | null = null;
 let applyAiResultFn:
   | ((
@@ -28,7 +28,8 @@ let applyAgentWriteFn:
 let getDocumentTreeFn: (() => MindMapNode | null) | null = null;
 let revealMindMapNodeFn: ((node: MindMapNode) => void) | null = null;
 let getEditorJsonFn: (() => unknown) | null = null;
-let insertImageFn: ((src: string, alt: string) => boolean) | null = null;
+type InsertWhiteboard = (src: string, alt: string) => (() => void) | null;
+let insertWhiteboardFn: InsertWhiteboard | null = null;
 let insertQuoteFn: ((excerpt: string, attribution: string) => boolean) | null = null;
 const documentTreeListeners = new Set<() => void>();
 
@@ -45,7 +46,7 @@ export function setEditorBridge(bridge: {
   scrollToHeading: (pos: number) => void;
   findParagraph: FindParagraph;
   getBlockSnippet: () => string | null;
-  replaceInPage: (query: string, replacement: string, all: boolean) => number;
+  replaceInPage: (query: string, replacement: string, ranges: Range[]) => number;
   getSelection: () => EditorSelectionInfo | null;
   applyAiResult: (
     from: number | null,
@@ -58,7 +59,7 @@ export function setEditorBridge(bridge: {
   getDocumentTree: () => MindMapNode | null;
   revealMindMapNode: (node: MindMapNode) => void;
   getEditorJson: () => unknown;
-  insertImage: (src: string, alt: string) => boolean;
+  insertWhiteboard: InsertWhiteboard;
   insertQuote: (excerpt: string, attribution: string) => boolean;
 }) {
   getMarkdownFn = bridge.getMarkdown;
@@ -72,7 +73,7 @@ export function setEditorBridge(bridge: {
   getDocumentTreeFn = bridge.getDocumentTree;
   revealMindMapNodeFn = bridge.revealMindMapNode;
   getEditorJsonFn = bridge.getEditorJson;
-  insertImageFn = bridge.insertImage;
+  insertWhiteboardFn = bridge.insertWhiteboard;
   insertQuoteFn = bridge.insertQuote;
   emitDocumentTreeChange();
 }
@@ -89,7 +90,7 @@ export function clearEditorBridge() {
   getDocumentTreeFn = null;
   revealMindMapNodeFn = null;
   getEditorJsonFn = null;
-  insertImageFn = null;
+  insertWhiteboardFn = null;
   insertQuoteFn = null;
   emitDocumentTreeChange();
 }
@@ -110,8 +111,8 @@ export function getCurrentBlockSnippet(): string | null {
   return getBlockSnippetFn ? getBlockSnippetFn() : null;
 }
 
-export function replaceInPage(query: string, replacement: string, all: boolean): number {
-  return replaceInPageFn ? replaceInPageFn(query, replacement, all) : 0;
+export function replaceInPage(query: string, replacement: string, ranges: Range[]): number {
+  return replaceInPageFn ? replaceInPageFn(query, replacement, ranges) : 0;
 }
 
 export function getEditorSelection(): EditorSelectionInfo | null {
@@ -155,8 +156,8 @@ export function getEditorJson(): unknown | null {
   return getEditorJsonFn ? getEditorJsonFn() : null;
 }
 
-export function insertImageToEditor(src: string, alt: string): boolean {
-  return insertImageFn ? insertImageFn(src, alt) : false;
+export function insertWhiteboardToEditor(src: string, alt: string) {
+  return insertWhiteboardFn?.(src, alt) ?? null;
 }
 
 export function insertQuote(excerpt: string, attribution: string) {

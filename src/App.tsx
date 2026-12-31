@@ -268,12 +268,28 @@ function WindowDragEdges() {
   );
 }
 
+// Toggling the tree must not re-render the editor or the dialog layers.
+function Workspace({ focusMode, children }: { focusMode: boolean; children: React.ReactNode }) {
+  const activeSpaceId = useAppStore((s) => s.activeSpaceId);
+  const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
+  return (
+    <>
+      {!focusMode && <SlidingPanel open={!sidebarCollapsed} side="left"><Sidebar /></SlidingPanel>}
+      <main
+        key={activeSpaceId ?? "no-space"}
+        className={`main-area${sidebarCollapsed ? " is-sidebar-collapsed" : ""}`}
+      >
+        {!focusMode && sidebarCollapsed && <SidebarToggle collapsed />}
+        {children}
+      </main>
+    </>
+  );
+}
+
 export default function App() {
   const ready = useAppStore((s) => s.ready);
   const bootError = useAppStore((s) => s.bootError);
-  const spaces = useAppStore((s) => s.spaces);
-  const activeSpaceId = useAppStore((s) => s.activeSpaceId);
-  const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
+  const hasSpaces = useAppStore((s) => s.spaces.length > 0);
   const focusMode = useAppStore((s) => s.focusMode);
   const quietWriting = useAppStore((s) => s.quietWriting);
   const whiteboardOpen = useAppStore((s) => !!s.whiteboard);
@@ -385,7 +401,7 @@ export default function App() {
     );
   }
 
-  if (spaces.length === 0) {
+  if (!hasSpaces) {
     return (
       <div className="app-shell app-shell-welcome">
         <WindowDragEdges />
@@ -402,14 +418,9 @@ export default function App() {
       <a className="skip-link" href="#editor-scroll">
         跳到正文
       </a>
-      {!focusMode && <SlidingPanel open={!sidebarCollapsed} side="left"><Sidebar /></SlidingPanel>}
-      <main
-        key={activeSpaceId ?? "no-space"}
-        className={`main-area${sidebarCollapsed ? " is-sidebar-collapsed" : ""}`}
-      >
-        {!focusMode && sidebarCollapsed && <SidebarToggle collapsed />}
+      <Workspace focusMode={focusMode}>
         <ContentArea />
-      </main>
+      </Workspace>
       <CommandPalette />
       <DialogLayer />
       <HistoryDialog />
@@ -418,7 +429,7 @@ export default function App() {
       <GlobalReplaceDialog />
       <TemplatesDialog />
       {whiteboardOpen && (
-        <Suspense fallback={<div className="toasts" role="status"><div className="toast">正在加载白板…</div></div>}>
+        <Suspense fallback={<div className="toasts board-loading" role="status"><div className="toast">正在加载白板…</div></div>}>
           <WhiteboardEditor />
         </Suspense>
       )}

@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 import type { Editor } from "@tiptap/react";
+import { subscribeDocumentTree } from "../lib/editorBridge";
 
 interface MinimapBlock {
-  pos: number;
   kind: string;
   text: string;
   width: number;
@@ -21,60 +21,77 @@ function kindClass(kind: string): string {
 
 function collectBlocks(editor: Editor): MinimapBlock[] {
   const blocks: MinimapBlock[] = [];
-  editor.state.doc.forEach((node, offset) => {
-    if (blocks.length >= 160) return;
+  const doc = editor.state.doc;
+  for (let i = 0; i < Math.min(160, doc.childCount); i++) {
+    const node = doc.child(i);
     const text = node.textContent.replace(/\s+/g, " ").trim();
     const label = text || (node.type.name === "horizontalRule" ? "———" : node.type.name);
     blocks.push({
-      pos: offset,
-      kind: node.type.name,
+      kind: node.type.name === "heading" ? "heading" + node.attrs.level : node.type.name,
       text: label.slice(0, 60),
       width: Math.min(100, Math.max(14, label.length * 4.4)),
     });
-  });
+  }
   return blocks;
 }
 
-export function EditorMinimap({ editor }: { editor: Editor }) {
-  const [blocks, setBlocks] = useState<MinimapBlock[]>(() => collectBlocks(editor));
-  const [viewport, setViewport] = useState({ top: 0, height: 20 });
+export const EditorMinimap = memo(function EditorMinimap({ editor }: { editor: Editor }) {
+  const [blocks, setBlocks] = useState<MinimapBlock[]>([]);
+  const viewport = useRef<HTMLDivElement>(null);
 
-  const refresh = useCallback(() => {
-    setBlocks(collectBlocks(editor));
+  // Share the outline's refresh cadence, including silent page loads.
+  useLayoutEffect(() => {
+    let last: Editor["state"]["doc"] | undefined;
+    const refresh = () => {
+      if (editor.isDestroyed || last === editor.state.doc) return;
+      last = editor.state.doc;
+      setBlocks(collectBlocks(editor));
+    };
+    refresh();
+    return subscribeDocumentTree(refresh);
   }, [editor]);
 
-  useEffect(() => {
-    refresh();
-    editor.on("update", refresh);
-    return () => {
-      editor.off("update", refresh);
-    };
-  }, [editor, refresh]);
-
-  useEffect(() => {
-    const scroller = document.getElementById("editor-scroll");
-    if (!scroller) return;
+  useLayoutEffect(() => {
+    const scroller = editor.view.dom.closest<HTMLElement>(".editor-scroll");
+    const marker = viewport.current;
+    const track = marker?.parentElement;
+    if (!scroller || !track || !marker) return;
+    let frame = 0;
     const updateViewport = () => {
+      frame = 0;
       const total = Math.max(1, scroller.scrollHeight);
-      const ratio = scroller.clientHeight / total;
-      setViewport({
-        top: Math.min(100, Math.max(0, (scroller.scrollTop / total) * 100)),
-        height: Math.min(100, Math.max(6, ratio * 100)),
-      });
+      const visible = scroller.clientHeight;
+      const height = Math.min(1, Math.max(.06, visible / total));
+      const progress = Math.min(1, Math.max(0, scroller.scrollTop / Math.max(1, total - visible)));
+      const y = track.clientHeight * (1 - height) * progress;
+      marker.style.height = height * 100 + "%";
+      marker.style.transform = `translate3d(0, ${y}px, 0)`;
+    };
+    // Only move the indicator while scrolling. Leave the block list alone.
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(updateViewport);
     };
     updateViewport();
-    scroller.addEventListener("scroll", updateViewport, { passive: true });
-    window.addEventListener("resize", updateViewport);
+    const observer = new ResizeObserver(schedule);
+    observer.observe(scroller);
+    observer.observe(editor.view.dom);
+    observer.observe(track);
+    scroller.addEventListener("scroll", schedule, { passive: true });
     return () => {
-      scroller.removeEventListener("scroll", updateViewport);
-      window.removeEventListener("resize", updateViewport);
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      scroller.removeEventListener("scroll", schedule);
     };
-  }, [blocks.length]);
+  }, [editor]);
 
-  const jump = (block: MinimapBlock) => {
-    const maxPos = Math.max(0, editor.state.doc.content.size);
-    const target = Math.min(block.pos + 1, maxPos);
-    editor.chain().focus().setTextSelection(target).scrollIntoView().run();
+  const jump = (index: number) => {
+    // Resolve against the live document, even before the next outline refresh.
+    const doc = editor.state.doc;
+    if (index >= doc.childCount) return;
+    let target = 1;
+    for (let i = 0; i < index; i++) target += doc.child(i).nodeSize;
+    editor.chain().setTextSelection(target).scrollIntoView().run();
+    editor.view.focus();
   };
 
   return (
@@ -86,7 +103,8 @@ export function EditorMinimap({ editor }: { editor: Editor }) {
     >
       <div
         className="minimap-viewport"
-        style={{ top: `${viewport.top}%`, height: `${viewport.height}%` }}
+        ref={viewport}
+        style={{ top: 0 }}
       />
       <div className="minimap-track">
         {blocks.length === 0 ? (
@@ -94,17 +112,17 @@ export function EditorMinimap({ editor }: { editor: Editor }) {
         ) : (
           blocks.map((block, index) => (
             <button
-              key={`${block.pos}-${index}`}
+              key={index}
               type="button"
               className={`minimap-block ${kindClass(block.kind)}`}
               style={{ width: `${block.width}%` }}
               title={block.text}
               aria-label={block.text}
-              onClick={() => jump(block)}
+              onClick={() => jump(index)}
             />
           ))
         )}
       </div>
     </aside>
   );
-}
+});

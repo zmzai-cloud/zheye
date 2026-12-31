@@ -36,6 +36,16 @@ class ShareTest(unittest.TestCase):
         conn.close()
         return text
 
+    def test_task_marker_only_on_task_items(self):
+        doc = dict(title="清单", body=(
+            '<ul><li class="task-item" onclick="x">☑ 已完成</li>'
+            '<li class="task-item other">普通项</li></ul><p class="task-item">正文</p>'
+        ))
+        self.assertIn(
+            '<ul><li class="task-item">☑ 已完成</li><li>普通项</li></ul><p>正文</p>',
+            server.render(doc),
+        )
+
     def test_lifecycle(self):
         self.request("OPTIONS", "new", 204)
         first = json.loads(self.request("POST", "new", 200, self.doc))

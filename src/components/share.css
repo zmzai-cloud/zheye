@@ -1,19 +1,22 @@
-.share-trigger::after {
+.toolbar-tools-btn.share-trigger::after {
   display: none;
+}
+.toolbar-tools-btn.share-trigger[aria-expanded="true"],
+.split-workspace.is-split .toolbar-tools-btn.share-trigger[aria-expanded="true"]:not(:hover) {
+  color: var(--accent);
+  background: var(--zm-tint);
 }
 .share-panel {
   position: fixed;
   inset: auto 22px auto auto;
   margin: 0;
-  width: min(370px, 96vw);
+  width: min(382px, 96vw);
   padding: 0;
   border: 1px solid var(--zm-rule);
-  border-radius: 16px;
+  border-radius: var(--radius-panel);
   background: var(--surface);
   color: var(--ink);
-  box-shadow:
-    0 15px 52px #10172824,
-    0 2px 8px #1017280d;
+  box-shadow: var(--overlay-shadow);
   font: 13px/1.65 var(--ui-font);
   overflow: auto;
   overflow-wrap: anywhere;
@@ -25,7 +28,62 @@
   padding: 14px 18px 16px;
 }
 .share-panel strong {
-  font-size: 16px;
+  font-size: 15px;
+  flex-shrink: 0;
+}
+.share-panel .sh-heading {
+  min-height: 30px;
+}
+.share-panel .sh-heading button {
+  padding: 6px;
+  margin-right: -4px;
+}
+.share-panel .sh-heading .sh-title {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--zm-muted);
+  padding-left: 10px;
+  border-left: 1px solid var(--zm-rule);
+  line-height: 1.2;
+}
+.share-panel .sh-row.sh-access {
+  min-height: 24px;
+}
+.share-panel .sh-warning {
+  margin: 2px 0 8px 24px;
+}
+.share-panel .sh-link {
+  margin: 6px 0 0;
+}
+.share-panel .sh-link input {
+  cursor: text;
+}
+.share-panel .sh-link .sh-copy,
+.share-panel .sh-version button {
+  color: var(--accent);
+  font-weight: 550;
+}
+.share-panel .sh-row.sh-version {
+  min-height: 28px;
+}
+.share-panel .sh-version button {
+  padding: 4px 7px;
+  font-size: 12px;
+  gap: 5px;
+}
+.share-panel .sh-actions {
+  gap: 10px;
+}
+.share-panel small.sh-note {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--zm-live);
+  margin: 8px 0 0;
 }
 .share-panel :is(.sh-row, button, nav, span) {
   display: flex;
@@ -81,6 +139,15 @@
   border-radius: 10px;
   margin: 10px 0 14px;
 }
+.share-panel .sh-heading nav {
+  margin: 0 5px 0 0;
+}
+.share-panel .sh-heading nav button {
+  margin: 0;
+  padding: 4px 12px;
+  flex: none;
+  min-height: 30px;
+}
 .share-panel nav button {
   flex: 1;
   min-height: 32px;
@@ -108,7 +175,6 @@
   display: list-item;
   cursor: pointer;
 }
-.share-panel .sh-scope,
 .share-panel input {
   background: var(--zm-secondary);
   border: 0;
@@ -116,9 +182,20 @@
   flex: 1;
 }
 .share-panel .sh-scope {
-  padding: 10px 12px;
-  border-radius: 10px;
-  margin: 10px 0 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--zm-rule);
+  margin: 10px 0 13px;
+}
+.share-panel .sh-scope small {
+  margin: 1px 0;
+}
+.share-panel .sh-scope small:first-child {
+  color: var(--ink);
+  font-weight: 500;
+}
+.share-panel .sh-scope small.sh-skipped {
+  color: var(--zm-wait);
+  margin-top: 6px;
 }
 .share-panel button.sh-secondary {
   min-height: 36px;
@@ -159,7 +236,7 @@
 }
 :root[data-space-mode="dark"] .share-panel nav button[aria-pressed="true"],
 :root[data-space-mode="dark"] .share-panel nav button[aria-pressed="true"]:hover {
-  background: #2b2b30;
+  background: #303030;
   color: #fff;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
 }
@@ -170,15 +247,33 @@
   height: 94dvh;
 }
 .share-panel.reading::backdrop {
-  background: #15192366;
+  background: #12121244;
+  backdrop-filter: blur(4px);
+}
+.share-panel.reading > div {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
 }
 .share-panel iframe {
+  color-scheme: light;
+  flex: 1;
+  min-height: 0;
   width: 100%;
   border: 0;
-  height: calc(94dvh - 86px);
-  background: white;
+  background: var(--paper);
   border-radius: 9px;
   margin-top: 10px;
+}
+:root[data-space-mode="dark"] .share-panel iframe { color-scheme: dark; }
+.share-panel .sh-reader-status {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: var(--zm-muted);
 }
 @media (prefers-reduced-motion: no-preference) {
   .share-panel[open] {
@@ -202,7 +297,7 @@
       scale 90ms var(--ease-out);
   }
   .share-panel button:not(:disabled):active { scale: .97; }
-  .share-panel.reading { animation: share-expand 180ms var(--ease-out); }
+  .share-panel.reading[open] { animation: share-expand 230ms var(--ease-out); }
   @keyframes share-expand {
     from { opacity: .7; transform: scale(.985); }
   }

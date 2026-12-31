@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { CaptureUpdateAction, Excalidraw, MainMenu, convertToExcalidrawElements } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI, ExcalidrawInitialDataState } from "@excalidraw/excalidraw/types";
 import "@excalidraw/excalidraw/index.css";
-import { Check, Plus, Minus, Maximize2, Minimize2, Scan, Workflow, X, RefreshCw } from "lucide-react";
+import { Check, Plus, Minus, Maximize2, Minimize2, Scan, Workflow, X, RefreshCw, LoaderCircle, Clock3, Save } from "lucide-react";
 
+import "./WhiteboardEditor.css";
 import { useWhiteboardLayout, motionAllowed } from "./useWhiteboardLayout";
 import { useDrawingTheme } from "./useDrawingTheme";
 import { useWhiteboardSave } from "./useWhiteboardSave";
@@ -55,8 +56,13 @@ function Board({ session }: { session: NonNullable<ReturnType<typeof useAppStore
   const { spacePath, scene } = data;
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const { panel, slot, full, detached, toggle } = useWhiteboardLayout(spacePath, anchor, apiRef);
-  const { save, change, count, status, failed } = useWhiteboardSave(apiRef, spaceId, spacePath);
+  const { save, change, count, status, errorMessage } = useWhiteboardSave(apiRef, spaceId, spacePath);
+  const failed = status === "保存失败";
+  const SaveIcon = {
+    自动保存: Save, 待保存: Clock3, "保存中…": LoaderCircle, 已保存: Check, 保存失败: RefreshCw,
+  }[status];
   const [importMessage, setImportMessage] = useState("");
+  const imported = status === "待保存" && importMessage;
   const [importing, setImporting] = useState(false);
   const [mermaidText, setMermaidText] = useState("flowchart TD\nA[开始] --> B{判断}\nB -->|是| C[完成]");
   const [mermaidError, setMermaidError] = useState("");
@@ -86,17 +92,28 @@ function Board({ session }: { session: NonNullable<ReturnType<typeof useAppStore
     if (status === "已保存" || failed) setImportMessage("");
   }, [status, failed]);
 
+  // A click outside during a slow final write supersedes an earlier Done.
+  // Never pull focus back from the paragraph, pane or dialog picked meanwhile.
+  const returnOnClose = useRef(false);
   const close = async (restoreFocus: boolean) => {
+    returnOnClose.current = restoreFocus;
     const image = slot.current;
     if (!(await save())) return;
     const store = useAppStore.getState();
     if (store.whiteboard !== session) return;
     store.closeWhiteboard();
-    if (restoreFocus) requestAnimationFrame(() => image?.querySelector("img")?.focus({ preventScroll: true }));
+    if (!returnOnClose.current || !image) return;
+    requestAnimationFrame(() => {
+      const live = useAppStore.getState();
+      if (live.whiteboard || live.activeSpaceId !== spaceId || live.page?.path !== session.pagePath ||
+        live.sourceMode || !image.isConnected || !image.closest(".split-pane.is-active") ||
+        document.activeElement !== document.body) return;
+      if (session.resumeWriting) session.resumeWriting();
+      else image.querySelector("img")?.focus({ preventScroll: true });
+    });
   };
   const done = () => {
     if (importing) setImporting(false);
-    else if (full && !detached) { void save(); toggle(); }
     else void close(true);
   };
 
@@ -125,7 +142,8 @@ function Board({ session }: { session: NonNullable<ReturnType<typeof useAppStore
           Object.keys(state.selectedElementIds).length || document.querySelector(".excalidraw .Modal"))) return;
       e.preventDefault();
       e.stopPropagation();
-      done();
+      if (full && !detached && !importing) toggle();
+      else done();
     };
     document.addEventListener("pointerdown", outside, true);
     window.addEventListener("keydown", key, true);
@@ -196,16 +214,20 @@ function Board({ session }: { session: NonNullable<ReturnType<typeof useAppStore
           </Excalidraw>
         </div>
         <div className="wb-actions" role="group" aria-label="白板操作">
-          <button type="button" className="whiteboard-save" title={status + " · 点击保存"} aria-label="立即保存"
-            onClick={() => void save()}>
-            {failed ? <RefreshCw size={15} /> : <Check size={15} />}
-            <span className="whiteboard-status" role="status">{failed ? "重试" : status === "待保存" && importMessage ? importMessage : status}</span>
+          <button type="button" className="whiteboard-save" aria-busy={status === "保存中…"}
+            data-failed={failed} title={failed ? "重试保存" : (imported || status) + " · 点击保存"}
+            aria-label={failed ? "重试保存" : "立即保存"} onClick={() => void save()}>
+            <SaveIcon size={15} aria-hidden="true" />
+            <span className="whiteboard-status" role="status">
+              {imported ? <><span aria-hidden="true">已导入</span><span className="wb-import-info">{imported}</span></>
+                : failed ? "重试" : status}
+            </span>
           </button>
           <span className="whiteboard-count">{count} 个元素</span>
           <div className="wb-zoom">
-            <button type="button" aria-label="缩小画布" onClick={() => zoom(1/1.2)}><Minus size={14} /></button>
-            <button type="button" title="重置缩放" onClick={() => zoom(0)}>{percent}%</button>
-            <button type="button" aria-label="放大内容" onClick={() => zoom(1.2)}><Plus size={14} /></button>
+            <button type="button" aria-label="缩小画布" title="缩小画布" disabled={percent <= 10} onClick={() => zoom(1/1.2)}><Minus size={14} /></button>
+            <button type="button" className="wb-reset" title="重置缩放" aria-label={`缩放 ${percent}%，点击重置`} onClick={() => zoom(0)}>{percent}%</button>
+            <button type="button" aria-label="放大内容" title="放大内容" disabled={percent >= 300} onClick={() => zoom(1.2)}><Plus size={14} /></button>
           </div>
           <button type="button" aria-label="适应画布" title="适应画布" onClick={fit}><Scan size={16} /></button>
           <button type="button" aria-label="导入 Mermaid" title="导入 Mermaid" aria-expanded={importing}
@@ -214,11 +236,12 @@ function Board({ session }: { session: NonNullable<ReturnType<typeof useAppStore
             aria-label={full ? "缩回正文" : "放大画布"} onClick={toggle}>
             {full ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
           </button>}
-          <button type="button" className="whiteboard-close" onClick={done}>完成</button>
+          <button type="button" className="whiteboard-close" onClick={done}>{importing ? "收起" : "完成"}</button>
         </div>
-        {failed && <button type="button" role="alert" className="wb-retry" onClick={() => void save()}>
-          {status} · 点击重试
-        </button>}
+        {failed && <div className="wb-retry" role="alert">
+          <span>保存失败，{errorMessage}</span>
+          <button type="button" onClick={() => void save()}>重试</button>
+        </div>}
         {importing && <div className="whiteboard-mermaid">
           <button type="button" aria-label="收起导入" className="icon-btn" onClick={() => setImporting(false)}><X size={14} /></button>
           <label>导入 Mermaid

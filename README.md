@@ -4,9 +4,9 @@
 
 折页是 ZMZAI 推出的开源个人知识库，采用本地优先的设计。你的笔记以普通 Markdown 文件保存在电脑上。用双向链接整理资料，向 AI 提问，再点击回答中的引用核对原文。
 
-[官网](https://zheye.zmzai.cloud) · [下载桌面应用](https://github.com/zmzai-cloud/zheye/releases/latest) · [更新日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [MIT 许可](LICENSE)
+[官网](https://zheye.zmzai.cloud) · [v0.5.1 发布说明](https://github.com/zmzai-cloud/zheye/releases/tag/v0.5.1) · [更新日志](CHANGELOG.md) · [参与开发](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [MIT 许可](LICENSE)
 
-[v0.4.0 发布说明](https://github.com/zmzai-cloud/zheye/releases/tag/v0.4.0) · [长期记忆与资料库指南](docs/MEMORY.md)
+[Windows x64 安装包 (.exe)](https://github.com/zmzai-cloud/zheye/releases/download/v0.5.1/Zheye-0.5.1-Windows-x64-Setup.exe) · [macOS Apple Silicon (.dmg)](https://github.com/zmzai-cloud/zheye/releases/download/v0.5.1/Zheye-0.5.1-macOS-arm64.dmg) · [Linux x86_64 (.AppImage)](https://github.com/zmzai-cloud/zheye/releases/download/v0.5.1/Zheye-0.5.1-Linux-x86_64.AppImage) · [SHA-256 校验](https://github.com/zmzai-cloud/zheye/releases/download/v0.5.1/SHA256SUMS.txt)
 
 
 <p align="center">
@@ -19,7 +19,9 @@
 
 [观看 45 秒产品演示](https://zheye.zmzai.cloud/zheye.mp4?v=031-45) · 从西湖手记到路线白板，再用 AI 整理旅行资料、点击引用回到原文。片中 AI 内容为预设示例。
 
-Linux x86_64 用户可下载 [AppImage](https://github.com/zmzai-cloud/zheye/releases/latest)，核对校验值后赋予可执行权限再打开。使用支持 AppImageUpdate 的工具可通过同一发行页的 `.zsync` 增量更新。
+安装前请核对 SHA-256。Windows 用户双击 `Zheye-0.5.1-Windows-x64-Setup.exe` 安装，无需解压。GitHub 的 `Source code (zip)` 供开发者下载源码。Windows 版未签名，macOS 版未公证。
+
+Linux 用户请给 AppImage 赋予可执行权限再打开。使用支持 AppImageUpdate 的工具可通过同一发行页的 `.zsync` 增量更新。
 
 第一次打开即可体验杭州旅行示例。勾选出行清单，在西湖手记里跟随双向链接，或打开「问这个空间」规划半日路线。
 
@@ -37,7 +39,7 @@ Linux x86_64 用户可下载 [AppImage](https://github.com/zmzai-cloud/zheye/rel
 - **相关页面**　展开笔记页脚的「相关页面」，查看最多 3 篇尚未互相链接的笔记。推荐依据包括共同标签、链接到同一页和相近标题。全部计算在当前空间内完成，无需模型。点击标题打开笔记，或复制双链后自行插入。
 - **AI 写作**　选中文字后改写、翻译或总结，预览后再替换或插入。
 - **导入与 AI 整理**　把 Markdown / TXT / PDF / DOCX 或链接导入为普通页面，保留原件与来源。选中页面后，用一句话让 AI 整理。在文档或 HTML 预览中点击引用编号，可以回到来源页核对高亮段落。确认后另存新页面或导出 HTML。
-- **同步**　默认只保存在本机。登录后进入「同步管理」，勾选要发往 ZMZAI Memory 的页面。移除云端记忆需要再次确认。
+- **同步**　默认只保存在本机。登录后进入「同步管理」，勾选要发往 ZMZAI Memory 的页面。移除云端记忆需要再次确认。详见[长期记忆与资料库指南](docs/MEMORY.md)。
 
 ## 与同类知识库工具的差异
 

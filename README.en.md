@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://zheye.zmzai.cloud/en/?utm_source=github&utm_medium=readme&utm_campaign=source_check"><strong>Try 1-Min Live Demo (No Sign-Up)</strong></a> ·
-  <a href="https://github.com/zmzai-cloud/zheye/releases/latest">Download Desktop App</a> ·
+  <a href="https://zheye.zmzai.cloud/en/#desktop">Download Desktop App</a> ·
   <a href="https://zheye.zmzai.cloud/zheye.mp4?v=031-45">45s Product Walkthrough</a> ·
   <a href="README.md">简体中文</a>
 </p>
@@ -56,7 +56,7 @@ Open the **[one-minute source check](https://zheye.zmzai.cloud/en/?utm_source=gi
 
 ## Try It on Your Desktop
 
-1. Download the [latest release](https://github.com/zmzai-cloud/zheye/releases/latest) for **macOS (Apple Silicon, unnotarized)**, **Windows (x64, unsigned)** or **Linux (x86_64 AppImage)**. Verify the installer against `SHA256SUMS.txt` on the same release page. On Linux, make the AppImage executable before opening it. The accompanying `.zsync` file supports incremental updates via AppImageUpdate.
+1. Download the [Windows x64 installer (.exe)](https://github.com/zmzai-cloud/zheye/releases/download/v0.5.1/Zheye-0.5.1-Windows-x64-Setup.exe), [macOS Apple Silicon disk image (.dmg)](https://github.com/zmzai-cloud/zheye/releases/download/v0.5.1/Zheye-0.5.1-macOS-arm64.dmg) or [Linux x86_64 AppImage](https://github.com/zmzai-cloud/zheye/releases/download/v0.5.1/Zheye-0.5.1-Linux-x86_64.AppImage). Verify it against [SHA256SUMS.txt](https://github.com/zmzai-cloud/zheye/releases/download/v0.5.1/SHA256SUMS.txt). On Windows, run the unsigned `Setup.exe` directly. GitHub’s `Source code (zip)` contains the source files. The Mac build is unnotarized. On Linux, make the AppImage executable before opening it. The accompanying `.zsync` file supports incremental updates via AppImageUpdate.
 2. Open **Language settings (`语言`)** to switch to English (parts of onboarding and the Hangzhou travel sample are currently in Chinese).
 3. Open a fresh test workspace, add [field-notes.md](https://zheye.zmzai.cloud/en/field-notes.md), and create a draft. Markdown editing, `[[wiki]]` backlinks, search, and local related pages work completely offline.
 4. Open **Appearance & Settings → AI & models** (`v0.4.0+`): connect **Ollama** (`http://127.0.0.1:11434/v1`), **LM Studio** (`http://127.0.0.1:1234/v1`), or any **OpenAI-compatible endpoint** without signing in — or sign in with a ZMZAI account.

@@ -7,7 +7,7 @@ import {
   getCurrentBlockSnippet,
   getEditorMarkdown,
   scrollToHeading,
-  insertImageToEditor,
+  insertWhiteboardToEditor,
 } from "../lib/editorBridge";
 import type { WhiteboardData } from "../lib/whiteboard";
 import { applyAppearance, normalizePrefs } from "../lib/appearance";
@@ -51,6 +51,7 @@ import type {
   RecentPage,
   ReplaceOutcome,
   SpaceEntry,
+  SpaceLayout,
   SpaceTheme,
   SyncSpaceStatus,
   SyncStatePayload,
@@ -70,11 +71,14 @@ export interface OpenedPage {
   /** Bumped whenever the editor must reload `content` from disk. */
   version: number;
   savedAt: number | null;
+  /** Resume a previous visit in this pane, never an explicit source jump. */
+  resumeView?: boolean;
 }
 
 interface OpenPageOptions {
   skipHistory?: boolean;
   selectNewTitle?: boolean;
+  resumeView?: boolean;
   /** Optional for asynchronous actions that must not interrupt new edits. */
   ifCurrent?: () => boolean;
 }
@@ -251,7 +255,13 @@ interface AppStore {
   outline: OutlineItem[];
   outlineOpen: boolean;
   mindMapOpen: boolean;
-  whiteboard: { data: WhiteboardData; pagePath: string; spaceId: string; anchor?: HTMLElement } | null;
+  whiteboard: {
+    data: WhiteboardData;
+    pagePath: string;
+    spaceId: string;
+    anchor?: HTMLElement;
+    resumeWriting?: () => void;
+  } | null;
   findOpen: boolean;
   findSeed: string;
   paletteOpen: boolean;
@@ -396,7 +406,7 @@ interface AppStore {
   importCard: (sourceSpaceId: string, sourcePath: string) => Promise<void>;
   newDatabase: () => Promise<void>;
   newWhiteboard: (title?: string | null) => Promise<void>;
-  openWhiteboard: (spacePath: string, anchor?: HTMLElement) => Promise<void>;
+  openWhiteboard: (spacePath: string, anchor?: HTMLElement, resumeWriting?: () => void) => Promise<void>;
   closeWhiteboard: () => void;
   clearPageError: () => void;
   globalReplace: (
@@ -594,6 +604,10 @@ function persistLayoutSoon() {
   useAppStore.setState({
     spaces: spaces.map((space) => space.id === spaceId ? { ...space, layout } : space),
   });
+  scheduleLayoutPersist(spaceId, layout);
+}
+
+function scheduleLayoutPersist(spaceId: string, layout: SpaceLayout) {
   clearTimeout(layoutTimers.get(spaceId));
   layoutTimers.set(spaceId, setTimeout(() => {
     layoutTimers.delete(spaceId);
@@ -696,17 +710,20 @@ function rememberRecent(path: string, title: string) {
   const state = useAppStore.getState();
   const spaceId = state.activeSpaceId;
   if (!spaceId) return;
+  state.updatePrefs({ recentPages: withRecent(state.prefs, spaceId, path, title) });
+}
+
+function withRecent(prefs: Prefs, spaceId: string, path: string, title: string) {
   const entry: RecentPage = {
     spaceId,
     path,
     title,
     openedAtMs: Date.now(),
   };
-  const recentPages = [
+  return [
     entry,
-    ...state.prefs.recentPages.filter((r) => !(r.spaceId === spaceId && r.path === path)),
+    ...prefs.recentPages.filter((r) => !(r.spaceId === spaceId && r.path === path)),
   ].slice(0, 40);
-  state.updatePrefs({ recentPages });
 }
 
 interface PaneTarget {
@@ -787,11 +804,23 @@ async function navigatePane(
       back = [...back, current.page.path].slice(-50);
       forward = [];
     }
-    const expanded = { ...current.expanded };
+    let expanded = current.expanded;
     const parts = page.path.split("/");
     for (let i = 1; i < parts.length; i += 1) {
-      expanded[parts.slice(0, i).join("/")] = true;
+      const folder = parts.slice(0, i).join("/");
+      if (expanded[folder] !== false) continue;
+      if (expanded === current.expanded) expanded = { ...expanded };
+      expanded[folder] = true;
     }
+    // Publish one consistent snapshot. Otherwise recent pages and layout each
+    // notify every subscriber again before the first frame can be painted.
+    const layout = {
+      panes: page.path === path ? panes : panes.map((pane) =>
+        pane.id === activePaneId ? { ...pane, path: page.path } : pane,
+      ),
+      activePaneId,
+    };
+    const recentPages = withRecent(current.prefs, spaceId, page.path, displayName(page.path));
     editSeq += 1;
     useAppStore.setState({
       selectNewTitle: Boolean(opts?.selectNewTitle),
@@ -803,23 +832,25 @@ async function navigatePane(
         saving: false,
         version: (current.page?.version ?? 0) + 1,
         savedAt: page.modifiedMs,
+        resumeView: opts.resumeView,
       },
       pageStats: {
         title: displayName(page.path),
         wordCount: { cjk: 0, words: 0, total: 0 },
       },
-      outline: [],
+      // A rich-text page supplies its headings during the same layout pass.
+      // Clearing the rail here would close and reopen it on every page change.
+      outline: current.sourceMode || /\.db\.md$/i.test(page.path) ? [] : current.outline,
       backStack: back,
       forwardStack: forward,
       expanded,
-      panes: page.path === path ? panes : panes.map((pane) =>
-        pane.id === activePaneId ? { ...pane, path: page.path } : pane,
-      ),
-      activePaneId,
+      ...layout,
+      spaces: current.spaces.map((space) => space.id === spaceId ? { ...space, layout } : space),
+      prefs: { ...current.prefs, recentPages },
       pageError: null,
     });
-    rememberRecent(page.path, displayName(page.path));
-    persistLayoutSoon();
+    schedulePrefsPersist();
+    scheduleLayoutPersist(spaceId, layout);
     clearMissingNotice(spaceId, page.path);
     maybeRecoverDraft(spaceId, page.path, page.content);
     return true;
@@ -3092,21 +3123,22 @@ export const useAppStore = create<AppStore>((set, get) => ({
         state.toast("编辑位置已切换，白板已保存在 " + data.spacePath, "info");
         return;
       }
-      if (!insertImageToEditor(data.src, name)) {
+      const resumeWriting = insertWhiteboardToEditor(data.src, name);
+      if (!resumeWriting) {
         state.toast("无法插入白板图片，请退出源码模式后重试", "error");
         return;
       }
       await get().flushSave();
       await get().refreshTree();
       if (!stillEditing()) return;
-      set({ whiteboard: { data, spaceId, pagePath: page.path } });
+      set({ whiteboard: { data, spaceId, pagePath: page.path, resumeWriting } });
     } catch (error) {
       const payload = await isIpcError(error);
       get().toast(payload?.message ?? "新建白板失败", "error");
     }
   },
 
-  openWhiteboard: async (spacePath, anchor) => {
+  openWhiteboard: async (spacePath, anchor, resumeWriting) => {
     const state = get();
     const spaceId = state.activeSpaceId;
     const pagePath = state.page?.path;
@@ -3115,9 +3147,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
       await state.flushSave();
       const data = await ipc.whiteboardLoad(spaceId, spacePath);
       const active = get();
-      if (active.activeSpaceId !== spaceId || active.page?.path !== pagePath || active.whiteboard ||
+      if (active.activeSpaceId !== spaceId || active.activePaneId !== state.activePaneId ||
+          active.page?.path !== pagePath || active.whiteboard ||
           active.readonlyPaths[pagePath] || active.sourceMode || (anchor && !anchor.isConnected)) return;
-      set({ whiteboard: { data, spaceId, pagePath, anchor } });
+      set({ whiteboard: { data, spaceId, pagePath, anchor, resumeWriting } });
     } catch (error) {
       const payload = await isIpcError(error);
       get().toast(payload?.message ?? "打开白板失败", "error");
@@ -3155,7 +3188,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
     set({ selectedPaths: order.slice(start, end + 1), selectionAnchor: anchor });
   },
 
-  clearSelection: () => set({ selectedPaths: [], selectionAnchor: null }),
+  clearSelection: () => {
+    if (get().selectedPaths.length || get().selectionAnchor != null) set({ selectedPaths: [], selectionAnchor: null });
+  },
 
   moveEntries: async (paths, newParentRel) => {
     const state = get();
@@ -3540,10 +3575,18 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   setStats: (title, wordCount) => {
+    const prev = get().pageStats;
+    if (prev.title === title && prev.wordCount.words === wordCount.words &&
+        prev.wordCount.cjk === wordCount.cjk && prev.wordCount.total === wordCount.total) return;
     set({ pageStats: { title, wordCount } });
   },
 
-  setOutline: (outline) => set({ outline }),
+  setOutline: (outline) => {
+    const prev = get().outline;
+    if (prev.length === outline.length && outline.every((item, i) =>
+      prev[i].pos === item.pos && prev[i].level === item.level && prev[i].text === item.text)) return;
+    set({ outline });
+  },
 
   setPaletteOpen: (paletteOpen, paletteForSplit = false) => set({ paletteOpen, paletteForSplit, paletteSeed: "" }),
   openPaletteWithQuery: (query) => set({ paletteOpen: true, paletteForSplit: false, paletteSeed: query }),
@@ -3574,7 +3617,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   setSidebarWidth: (width, persist = false) => {
     const clamp = Math.min(480, Math.max(180, Math.round(width)));
-    set({ sidebarWidth: clamp });
+    if (get().sidebarWidth !== clamp) set({ sidebarWidth: clamp });
     if (persist) {
       get().updatePrefs({ sidebarWidth: clamp });
     }
@@ -3611,7 +3654,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const state = get();
     if (!state.page || state.backStack.length === 0) return;
     const target = state.backStack[state.backStack.length - 1];
-    if (!await navigatePane((current) => paneForFile(current, target))) return;
+    if (!await navigatePane((current) => paneForFile(current, target), { skipHistory: true, resumeView: true })) return;
     set({
       backStack: state.backStack.slice(0, -1),
       forwardStack: [...state.forwardStack, state.page.path],
@@ -3622,7 +3665,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const state = get();
     if (!state.page || state.forwardStack.length === 0) return;
     const target = state.forwardStack[state.forwardStack.length - 1];
-    if (!await navigatePane((current) => paneForFile(current, target))) return;
+    if (!await navigatePane((current) => paneForFile(current, target), { skipHistory: true, resumeView: true })) return;
     set({
       forwardStack: state.forwardStack.slice(0, -1),
       backStack: [...state.backStack, state.page.path],
@@ -3645,9 +3688,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
   closeMenu: () => set({ menu: null }),
 
   updatePrefs: (patch, persist = true) => {
-    const next = normalizePrefs({ ...get().prefs, ...patch });
+    const prev = get().prefs;
+    const next = normalizePrefs({ ...prev, ...patch });
     set({ prefs: next });
-    applyAppearance(next);
+    if (prev.fontSize !== next.fontSize || prev.lineHeight !== next.lineHeight ||
+        prev.assistantFontSize !== next.assistantFontSize || prev.paperPreset !== next.paperPreset ||
+        prev.sidebarDensity !== next.sidebarDensity) applyAppearance(next);
     if (persist) schedulePrefsPersist();
   },
 }));

@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 host=${ZHEYE_HOST:?Set ZHEYE_HOST to the SSH destination}
 artifacts=${1:?Pass the directory containing the desktop packages and checksums}
 version=$(node -p "require('./package.json').version")
+node scripts/check-website.mjs
 node scripts/release.mjs verify "$artifacts"
 base=/var/www/zheye
 release="$base/releases/$(date -u +%Y%m%d%H%M%S)-$$"

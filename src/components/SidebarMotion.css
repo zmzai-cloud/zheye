@@ -1,0 +1,22 @@
+/* A moving selection can cross a folder boundary. Clip only during disclosure. */
+.tree-branch:not([inert]):not([data-disclosing]) > div {
+  overflow: visible;
+}
+
+/* Match the space used by real rows even before the group is laid out. */
+.tree-run {
+  --row: 32px;
+  --gap: 0px;
+}
+.tree > .tree-run {
+  --gap: 1px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+:root[data-density="compact"] .tree-run { --row: 27px; }
+/* Paint containment would clip the moving marker between groups. */
+.tree-run:not(:has(.is-active, .is-drop-before, .is-drop-after, :focus-within)) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: calc((var(--row) + var(--gap)) * var(--rows) - var(--gap));
+}

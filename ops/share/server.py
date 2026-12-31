@@ -45,6 +45,8 @@ class Reader(HTMLParser):
             if not re.fullmatch(r"data:image/(?:png|jpeg);base64,[A-Za-z0-9+/]+=*", src):
                 raise ValueError()
             extra = f' src="{src}" alt="文档插图"'
+        elif tag == "li" and a.get("class") == "task-item":
+            extra = ' class="task-item"'
         elif tag == "a":
             href = a.get("href") or ""
             if re.fullmatch(r"#h[0-9]+", href):

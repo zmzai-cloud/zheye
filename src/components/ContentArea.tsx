@@ -1,7 +1,7 @@
 import { ShareButton } from "./ShareButton";
 import { SlidingPanel } from "./SlidingPanel";
 import { TravelGuide } from "./TravelGuide";
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -256,7 +256,7 @@ function Toolbar() {
           title={status}
           data-status={status}
         >
-          <span key={status} className="save-label">{status}</span>· {pageStats.wordCount.total} 字{readOnly ? " · 只读" : ""}
+          <span className="save-label">{status}</span>· {pageStats.wordCount.total} 字{readOnly ? " · 只读" : ""}
           {sourceMode ? " · 源码" : ""}
         </span>
         <button
@@ -297,6 +297,8 @@ function Toolbar() {
           type="button"
           className={`toolbar-ai-btn${aiOpen ? " is-active" : ""}`}
           title="问这个空间 · AI 问答 (⌘J)"
+          aria-label="问 AI"
+          aria-expanded={aiOpen}
           onClick={() => toggleAi()}
         >
           <Sparkles size={14} />
@@ -373,28 +375,22 @@ interface FindMatch {
   host: HTMLElement;
 }
 
-function collectMatches(root: HTMLElement, query: string): FindMatch[] {
+function collectMatches(root: HTMLElement, query: string, limit = 500): FindMatch[] {
   const matches: FindMatch[] = [];
   if (!query) return matches;
-  const needle = query.toLowerCase();
+  // Preserve offsets in the original text, including case mappings that change length.
+  const needle = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  let node = walker.nextNode();
-  while (node) {
-    const text = node.textContent ?? "";
-    const lower = text.toLowerCase();
-    let from = 0;
-    while (from <= lower.length) {
-      const idx = lower.indexOf(needle, from);
-      if (idx < 0) break;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const host = node.parentElement ?? root;
+    if (host.closest("button, .code-block-toolbar, .mermaid-preview-wrap, .tome-image-node, .is-mermaid-hidden")) continue;
+    for (const hit of (node.textContent ?? "").matchAll(needle)) {
       const range = document.createRange();
-      range.setStart(node, idx);
-      range.setEnd(node, idx + needle.length);
-      const host = (node.parentElement ?? root) as HTMLElement;
+      range.setStart(node, hit.index);
+      range.setEnd(node, hit.index + hit[0].length);
       matches.push({ range, host });
-      from = idx + Math.max(1, needle.length);
-      if (matches.length >= 500) return matches;
+      if (matches.length >= limit) return matches;
     }
-    node = walker.nextNode();
   }
   return matches;
 }
@@ -412,8 +408,14 @@ function FindBar() {
   const [index, setIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const registryRef = useRef(getHighlightApi());
+  const origin = useRef<{ el: HTMLElement; scroll: HTMLElement; top: number } | null>(null);
 
   useEffect(() => {
+    const el = document.activeElement;
+    const scroll = el?.closest<HTMLElement>("#editor-scroll");
+    if (scroll && el instanceof HTMLElement && el.matches(".tome-prose, .cm-content")) {
+      origin.current = { el, scroll, top: scroll.scrollTop };
+    }
     inputRef.current?.focus();
     inputRef.current?.select();
   }, []);
@@ -428,14 +430,20 @@ function FindBar() {
 
   const close = () => {
     clearHighlights();
-    window.getSelection()?.removeAllRanges();
+    const previous = origin.current;
+    if (!registryRef.current) window.getSelection()?.removeAllRanges();
     setFindOpen(false);
+    if (previous?.el.isConnected && previous.scroll.id === "editor-scroll" &&
+        document.activeElement?.closest(".find-bar")) {
+      previous.el.focus({ preventScroll: true });
+      previous.scroll.scrollTo({ top: previous.top, behavior: "instant" });
+    }
   };
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (
-        event.key !== "Escape" ||
+        event.key !== "Escape" || isImeComposing(event) ||
         event.metaKey ||
         event.ctrlKey ||
         event.altKey ||
@@ -444,10 +452,11 @@ function FindBar() {
         return;
       }
       const target = event.target as HTMLElement | null;
-      if (target?.closest('[role="dialog"], .modal-card, .glass-menu, .command-palette')) {
+      if (target?.closest('dialog, [role="dialog"], .modal-card, .glass-menu, .palette, .whiteboard-modal')) {
         return;
       }
       event.preventDefault();
+      event.stopPropagation();
       close();
     };
     window.addEventListener("keydown", onKey, true);
@@ -486,11 +495,15 @@ function FindBar() {
         .toast(sourceMode ? "源码模式下暂不支持替换" : "页面为只读，无法替换", "info");
       return;
     }
-    const count = replaceInPage(query, replacement, all);
+    const root = document.querySelector<HTMLElement>("#editor-scroll .tome-prose");
+    if (!root) return;
+    const targets = all ? collectMatches(root, query, Infinity) : matches.slice(index, index + 1);
+    const count = replaceInPage(query, replacement, targets.map(match => match.range));
     if (count === 0) {
       useAppStore.getState().toast("没有可替换的匹配", "info");
       return;
     }
+    origin.current = null;
     useAppStore
       .getState()
       .toast(
@@ -512,7 +525,7 @@ function FindBar() {
       selection?.removeAllRanges();
       selection?.addRange(target.range);
     }
-    target.host.scrollIntoView({ block: "center", behavior: "smooth" });
+    target.host.scrollIntoView({ block: "center", behavior: reducedMotion().matches ? "instant" : "smooth" });
     setIndex(nextIndex);
   };
 
@@ -787,13 +800,35 @@ type SplitDropTarget =
   | { kind: "pane"; paneId: string }
   | null;
 
+// Reserve the width of the expanded sidebar when choosing a layout. A container
+// query on the moving paper could switch layouts midway through a single click.
+function railMode() {
+  const width = window.innerWidth - useAppStore.getState().sidebarWidth - 18;
+  if (width <= 570) return "overlay";
+  return width <= 740 ? "compact" : width < 1100 ? "single" : "wide";
+}
+
+function watchRailMode(update: () => void) {
+  const off = useAppStore.subscribe((s, prev) => {
+    if (s.sidebarWidth !== prev.sidebarWidth) update();
+  });
+  window.addEventListener("resize", update);
+  return () => {
+    off();
+    window.removeEventListener("resize", update);
+  };
+}
+
 export function ContentArea() {
-  const page = useAppStore((s) => s.page);
+  const path = useAppStore((s) => s.page?.path);
+  const version = useAppStore((s) => s.page?.version);
   const pageError = useAppStore((s) => s.pageError);
   const OutlineOpen = useAppStore((s) => s.outlineOpen);
   const mapOpen = useAppStore((s) => s.mindMapOpen && !s.sourceMode && !s.focusMode
     && !!s.page && !s.page.path.toLowerCase().endsWith(".db.md"));
-  const outline = useAppStore((s) => s.outline);
+  const hasOutline = useAppStore((s) => s.outline.length > 0);
+  const mode = useSyncExternalStore(watchRailMode, railMode);
+  const rails = mode === "overlay" ? "compact" : mode;
   const pageWidth = useAppStore((s) => s.pageWidth);
   const findOpen = useAppStore((s) => s.findOpen);
   const aiOpen = useAppStore((s) => s.aiOpen);
@@ -805,8 +840,11 @@ export function ContentArea() {
   const workspaceRef = useRef<HTMLDivElement>(null);
   const [dropTarget, setDropTarget] = useState<SplitDropTarget>(null);
 
+  const menuOutline = rails === "compact" || (rails === "single" && aiOpen) || mapOpen;
+  // At a resize breakpoint follow the window immediately. Only an intentional
+  // toggle should keep resizing the page after the user's pointer has stopped.
   const outlinePanel = (
-    <SlidingPanel open={OutlineOpen && outline.length > 0 && !mapOpen} side="right"><OutlinePanel /></SlidingPanel>
+    <SlidingPanel key={rails} open={OutlineOpen && hasOutline && !menuOutline} side="right"><OutlinePanel /></SlidingPanel>
   );
   const sidePanels = (
     <>
@@ -815,8 +853,6 @@ export function ContentArea() {
     </>
   );
   const lastDocument = useRef<{ path: string; version: number; pane: string | null } | null>(null);
-  const path = page?.path;
-  const version = page?.version;
   useLayoutEffect(() => {
     const previous = lastDocument.current;
     lastDocument.current = path && version != null ? { path, version, pane: activePaneId } : null;
@@ -825,19 +861,24 @@ export function ContentArea() {
         previous.path === path || previous.version === version) return;
     const sheet = document.getElementById("editor-scroll");
     if (!sheet) return;
-    sheet.scrollTop = 0;
+    // The editor restores its own reading position before paint.
+    if (!sheet.querySelector(".tome-prose")) sheet.scrollTop = 0;
     const reduced = reducedMotion();
     if (reduced.matches) return;
+    // Keep the scroller stationary so fixed selection tools never move with it.
     const reveal = sheet.animate([
-      { opacity: 0.55, transform: "translateY(6px)" },
-      { opacity: 1, transform: "none" },
-    ], { duration: 175, easing: settle, id: "page-reveal" });
+      { opacity: 0.9 }, { opacity: 1 },
+    ], { duration: 165, easing: settle, id: "page-reveal" });
     const stop = () => reveal.cancel();
     reduced.addEventListener("change", stop);
     sheet.addEventListener("pointerdown", stop);
+    sheet.addEventListener("keydown", stop);
+    sheet.addEventListener("wheel", stop, { passive: true });
     return () => {
       reduced.removeEventListener("change", stop);
       sheet.removeEventListener("pointerdown", stop);
+      sheet.removeEventListener("keydown", stop);
+      sheet.removeEventListener("wheel", stop);
       stop();
     };
   }, [path, version, activePaneId]);
@@ -920,15 +961,15 @@ export function ContentArea() {
   };
 
   if (panes.length === 0) {
-    return page ? (
-      <section className="content-card">
+    return path ? (
+      <section className="content-card" data-ai-overlay={mode === "overlay" || undefined}>
         <Toolbar />
         <TravelGuide />
         <div className="content-body">
           {outlinePanel}
           <div className={`editor-scroll width-${pageWidth}`} id="editor-scroll">
             <PageDecor />
-            {page?.path.toLowerCase().endsWith(".db.md") ? <DatabaseView /> : <PageEditor />}
+            {path.toLowerCase().endsWith(".db.md") ? <DatabaseView /> : <PageEditor />}
             <PageFooter />
           </div>
           {sidePanels}
@@ -936,7 +977,7 @@ export function ContentArea() {
         </div>
       </section>
     ) : (
-      <section className="content-card content-card-empty">
+      <section className="content-card content-card-empty" data-ai-overlay={mode === "overlay" || undefined}>
         <div className="content-body"><EmptyContent />{sidePanels}</div>
       </section>
     );
@@ -945,6 +986,9 @@ export function ContentArea() {
   return (
     <div
       ref={workspaceRef}
+      data-ai-overlay={(mode === "overlay" && panes.length === 1) || undefined}
+      data-rail-mode={rails}
+      data-outline-menu={menuOutline || panes.length > 1 || undefined}
       className={`split-workspace${panes.length > 1 ? " is-split" : ""}`}
       onDragOverCapture={handleDragOver}
       onDropCapture={handleDrop}
@@ -967,7 +1011,7 @@ export function ContentArea() {
               data-pane-id={pane.id}
               style={{ flexGrow: pane.size, flexBasis: 0 }}
             >
-              {isActive && !page ? (
+              {isActive && !path ? (
                 <section
                   className={`content-card content-card-empty${panes.length > 1 ? " is-split-active" : ""}`}
                 >
@@ -994,7 +1038,7 @@ export function ContentArea() {
                   toolbar={<Toolbar />}
                   guide={<TravelGuide />}
                   outline={panes.length === 1 && outlinePanel}
-                  panels={<>{sidePanels}{findOpen && <FindBar />}</>}
+                  panels={<>{sidePanels}{findOpen && <FindBar key={pane.path} />}</>}
                 />
               )}
             </div>

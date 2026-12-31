@@ -10,6 +10,7 @@
 
 ```sh
 node scripts/release.mjs check
+node scripts/check-website.mjs
 node --test scripts/test-release.mjs
 pnpm install --frozen-lockfile
 pnpm audit
@@ -40,7 +41,7 @@ cargo audit
 在已登录的 macOS 图形会话中，对可信的本地构建执行以下命令。脚本只读挂载映像并复制到临时目录，校验版本、架构、签名和 Applications 链接。它使用 0.3.1 数据库结构创建隔离空间，启动候选应用两次，检查最近打开的中文笔记、文件内容、文档 ID 和数据库完整性。它不会覆盖已安装的应用。旧版可能主动查询系统钥匙串，脚本不会运行旧版程序。
 
 ```sh
-python3 -B scripts/smoke-macos.py target/release/bundle/dmg/折页_0.5.0_aarch64.dmg
+python3 -B scripts/smoke-macos.py target/release/bundle/dmg/折页_0.5.1_aarch64.dmg
 ```
 
 **Windows x64**　从相同候选提交手动运行 [Windows x64 installer](.github/workflows/windows.yml)。工作流在一次性 Windows 环境校验旧版安装包和程序的 SHA-256，安装 0.3.1、覆盖升级、卸载，检查两版打开中文笔记的时间、程序版本和笔记内容。安装或升级失败时查看 `Windows-x64-smoke` 工件中的阶段记录。新版安装包仅在全部检查成功后上传。
@@ -48,6 +49,8 @@ python3 -B scripts/smoke-macos.py target/release/bundle/dmg/折页_0.5.0_aarch64
 Windows 目前只提供 NSIS 安装包。构建时传入 `--no-binary-patching`，防止 Tauri 在打包时临时写入安装包类型，确保安装后的 `zheye.exe` 与构建目录中的文件逐字节一致。如果将来同时提供多种 Windows 安装包并按类型自动更新，需重新评估此选项和校验基准。
 
 将成功的 `Windows-x64` 工件解压到 `artifacts/`，其中包含安装包、`.exe.sha256` 和 `zheye-windows-smoke.json`。在对应的候选提交上运行下列命令，核对报告中的提交、安装包和安装后的程序。签名状态、首次运行的系统提示和凭据操作仍需人工核对。
+
+GitHub Actions 下载的工件可能是 ZIP。发布时只把其中已验证的 `Zheye-<版本>-Windows-x64-Setup.exe` 作为 Windows 安装包上传，不要再次压缩。发行说明应直接链接到该文件。GitHub 自动列出的 `Source code (zip)` 是源码。
 
 ```sh
 node scripts/release.mjs windows artifacts "$(git rev-parse HEAD)"

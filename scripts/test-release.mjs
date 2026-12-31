@@ -76,6 +76,8 @@ test("checksums require all platforms and preserve an existing manifest", (t) =>
   run("checksums", /ENOENT/);
   writeFileSync(exe, "error page");
   run("checksums", /Unexpected file format/);
+  writeFileSync(exe, "PK\x03\x04-actions-archive");
+  run("checksums", /Unexpected file format/);
   writeFileSync(exe, "MZ-test");
   run("checksums");
   run("checksums", /EEXIST/);
