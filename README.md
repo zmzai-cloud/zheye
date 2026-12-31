@@ -21,6 +21,8 @@
 
 安装前请核对 SHA-256。Windows 用户双击 `Zheye-0.5.1-Windows-x64-Setup.exe` 安装，无需解压。GitHub 的 `Source code (zip)` 供开发者下载源码。Windows 版未签名，macOS 版未公证。
 
+[代码签名政策 · Code signing policy](CODE_SIGNING.md) · [桌面应用隐私说明 · Privacy policy](PRIVACY.md)
+
 Linux 用户请给 AppImage 赋予可执行权限再打开。使用支持 AppImageUpdate 的工具可通过同一发行页的 `.zsync` 增量更新。
 
 第一次打开即可体验杭州旅行示例。勾选出行清单，在西湖手记里跟随双向链接，或打开「问这个空间」规划半日路线。

@@ -16,6 +16,10 @@
 </p>
 
 <p align="center">
+  <a href="CODE_SIGNING.md">Code signing policy</a> · <a href="PRIVACY.md">Privacy policy</a>
+</p>
+
+<p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-16a34a.svg" alt="MIT License"></a>
   <a href="https://github.com/zmzai-cloud/zheye/releases/latest"><img src="https://img.shields.io/github/v/release/zmzai-cloud/zheye?label=release" alt="Latest Release"></a>
   <img src="https://img.shields.io/badge/Local--First-Pure%20Markdown-18181b.svg" alt="Local-First Pure Markdown">
