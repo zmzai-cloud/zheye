@@ -36,7 +36,7 @@ for (const page of [cn, html]) {
   assert(setup && /\sdownload[\s=>]/.test(setup[0]) && setup[1].includes(".exe"),
     "Windows download must identify the .exe installer and download it directly");
 }
-for (const path of ["README.md", "README.en.md"]) {
+for (const path of ["README.md", "README.zh-CN.md"]) {
   const guide = read(path);
   for (const file of files) {
     const url = `https://github.com/zmzai-cloud/zheye/releases/download/v${version}/${file}`;

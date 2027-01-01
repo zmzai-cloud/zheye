@@ -13,7 +13,7 @@ pnpm dev
 
 打开终端显示的地址。浏览器预览使用模拟空间和模拟 AI，可以直接检查界面与问答交互，无需账号、API Key、ZMZAI Code 或本地推理服务。
 
-验证真实文件读写、系统钥匙串或桌面窗口时，先按 [README](README.md#开发) 准备 Rust 和 Tauri 依赖。关闭单独启动的 Vite 服务后运行 `pnpm tauri dev`，该命令会自行启动 Vite。在 macOS 上可用下面的命令以未登录状态启动。
+验证真实文件读写、系统钥匙串或桌面窗口时，先按 [中文 README](README.zh-CN.md#开发) 准备 Rust 和 Tauri 依赖。关闭单独启动的 Vite 服务后运行 `pnpm tauri dev`，该命令会自行启动 Vite。在 macOS 上可用下面的命令以未登录状态启动。
 
 ```sh
 ZHEYE_HOME="$(mktemp -d)" TOME_PAT='' TOME_LOCAL_AI=off pnpm tauri dev
